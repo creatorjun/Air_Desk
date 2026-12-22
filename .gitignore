@@ -1,0 +1,9 @@
+/target/
+/dist/
+/.local/
+*.key
+*.der
+*.pem
+*.pcpeer
+*.log
+**/state.json
