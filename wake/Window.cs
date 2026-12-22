@@ -30,7 +30,7 @@ namespace AirDesk.Wake
         {
             this.startTest = startTest;
             SuspendLayout();
-            Text = "AirDesk Wake  ·  수신 도우미";
+            Text = "AirDesk Wake 1.1.1  ·  수신 도우미";
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Malgun Gothic", 10F);
@@ -66,9 +66,9 @@ namespace AirDesk.Wake
             state.AccessibleName = "현재 수신 상태";
             body.Controls.Add(state, 0, 0);
             var guide = Caption(
-                "양쪽 PC에서 Codex에 로그인하고 이 창을 열어 두세요.\r\n" +
-                "요청이 오면 Codex가 작업 ID와 유형을 확인합니다. 양방향 진단은 두 PC에서\r\n" +
-                "임시 파일을 쓰고 읽은 뒤 삭제하고, 결과를 자동으로 주고받습니다.", 9.5F, Muted);
+                "Air Desk 스킬이 설치되었습니다. 이 창을 열어 두면 상대 PC에서 진단, 1 MiB 이하의\r\n" +
+                "시험 데이터 검사와 이 PC에 등록된 테스트를 요청할 수 있습니다. 일반 요청은\r\n" +
+                "Codex가 작업 ID와 유형을 확인합니다.", 9.5F, Muted);
             guide.TextAlign = ContentAlignment.TopLeft;
             body.Controls.Add(guide, 0, 1);
 

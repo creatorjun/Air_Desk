@@ -2,7 +2,7 @@ using System;
 
 namespace AirDesk.Wake
 {
-    // Pure protocol tests. No service, filesystem, network or Codex calls.
+    // No service, network or Codex calls. File fixtures use isolated test folders.
     internal static class Tests
     {
         const string Token = "0123456789abcdef0123456789abcdef";
@@ -101,6 +101,18 @@ namespace AirDesk.Wake
             string hash = new string('A', 64);
             string other = Release.Replace("0.2.0", "other").Replace(ReleaseHash, hash);
             Check(Diagnostic.Valid(Release, Token, "a"), "release on a");
+            Check(Diagnostic.Valid(Release + " codex=ack", Token, "a"), "model acknowledged");
+            Check(Diagnostic.Valid(Release + " codex=unavailable", Token, "a"), "fallback");
+            Check(!Diagnostic.Valid(Release + " codex=ack!", Token, "a"), "unknown model state");
+            var reverse = Job(Protocol.Return(Token, Parent));
+            reverse.origin = "b";
+            reverse.status = "succeeded";
+            reverse.result = Release + " codex=ack";
+            Check(Diagnostic.ValidReverse(reverse, Parent, reverse.id, Token, "a"), "reverse refers to parent");
+            Check(!Diagnostic.ValidReverse(reverse, Parent, Parent, Token, "a"), "distinct reverse ID");
+            Check(!Diagnostic.ValidReverse(reverse, Parent, reverse.id, Token, "b"), "wrong origin");
+            reverse.instruction = Protocol.Return(Token, reverse.id);
+            Check(!Diagnostic.ValidReverse(reverse, Parent, reverse.id, Token, "a"), "self-referencing reply");
             Check(Diagnostic.Valid(other.Replace("node=a", "node=b"), Token, "b"), "other binary on b");
             Check(!Diagnostic.Valid(Release, new string('0', 32), "a"), "wrong token");
             Check(!Diagnostic.Valid(Release, Token, "b"), "wrong node");
@@ -128,6 +140,10 @@ namespace AirDesk.Wake
             {
                 CheckProtocol();
                 CheckResults();
+                CheckTestbed();
+                ProfileTests.Run();
+                FixtureTests.Run();
+                SavedFileTests.Run();
                 Console.WriteLine("Passed {0} AirDesk Wake checks.", checks);
                 return 0;
             }
@@ -136,6 +152,33 @@ namespace AirDesk.Wake
                 Console.Error.WriteLine(error);
                 return 1;
             }
+        }
+
+        static void CheckTestbed()
+        {
+            string prefix = Testbed.Prefix + Token + " ";
+            foreach (string op in new[] { "probe", "self", "profile lib-42", "fixture json " + Parent + " " + Token + Token })
+                Check(Testbed.IsRequest(Job(prefix + op)), op);
+            foreach (string bad in new[] { "profile ", "profile ../src", "probe\n", "profile a&b", "self test",
+                "profile a b", "fixture exe " + Parent + " " + Token + Token, "probe " })
+                Check(!Testbed.IsRequest(Job(prefix + bad)), bad);
+            var s = new NodeStatus { node="a", peer_ip="192.0.2.2", link=new Link { online=true, last_seen=100 } };
+            Check(Testbed.Online(s, s.peer_ip, 105), "healthy");
+            Check(!Testbed.Online(s, "192.0.2.1", 105), "wrong peer");
+            Check(!Testbed.Online(s, null, 121), "stale");
+            s.loopback = true;
+            Check(!Testbed.Online(s, null, 101), "loopback");
+            var j = Job(prefix + "self");
+            j.origin = "b";
+            j.status = "succeeded";
+            j.result = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
+                token = Token, node = "a", ok = true, op = "self", detail = Release
+            });
+            var entry = new Entry { job=j };
+            Check(Testbed.Check(entry, j.id, j.instruction, "b").ok, "valid receipt");
+            entry.dirty = true;
+            try { Testbed.Check(entry, j.id, j.instruction, "b"); throw new Exception("unconfirmed receipt"); }
+            catch (System.IO.InvalidDataException) { checks++; }
         }
     }
 }

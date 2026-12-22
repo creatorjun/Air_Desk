@@ -1,4 +1,4 @@
 interface:
   display_name: "Air Desk"
-  short_description: "두 Windows PC의 키 교환과 양방향 작업 요청, 승인 및 결과 확인"
-  default_prompt: "$air-desk로 연결된 상대 PC 상태와 받은 요청을 확인해 줘."
+  short_description: "원격 테스트베드 확인과 양방향 작업·파일 전송 및 결과 검증"
+  default_prompt: "$air-desk로 상대 PC의 연결과 실행할 수 있는 원격 시험을 확인해 줘."

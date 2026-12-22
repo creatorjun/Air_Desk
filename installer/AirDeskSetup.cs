@@ -273,9 +273,18 @@ static class UserSetup {
         }
     }
 
+    static bool SameSkillFile(string path, byte[] expected) {
+        if (!File.Exists(path)) return false;
+        Peer.CheckPath(path);
+        // Peer.Read's 33 KiB limit applies to public device files, not the CLI.
+        using (var file = File.OpenRead(path))
+        using (var bytes = new MemoryStream(expected))
+            return file.Length == bytes.Length && Peer.Digest(file) == Peer.Digest(bytes);
+    }
+
     static void Skill(string home, string exe) {
         var folder = Path.Combine(home, "skills", "air-desk");
-        string[] names = { "SKILL.md", "agents/openai.yaml" };
+        string[] names = { "SKILL.md", "agents/openai.yaml", "scripts/AirDeskAI.exe" };
         byte[][] files;
         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("AirDesk.Payload"))
         using (var zip = new ZipArchive(resource, ZipArchiveMode.Read)) {
@@ -290,20 +299,48 @@ static class UserSetup {
         if (Directory.Exists(folder)) {
             for (int i = 0; i < names.Length; i++) {
                 string target = Path.Combine(folder, names[i].Replace('/', '\\'));
-                if (!File.Exists(target) || !Peer.Read(target).SequenceEqual(files[i]))
-                    throw new IOException("다른 air-desk 스킬이 있습니다. 기존 폴더를 확인하세요.\r\n" + folder);
+                if (!SameSkillFile(target, files[i]))
+                    throw new IOException("기존 스킬을 보존했습니다. 이전 배포본은 AirDesk-Skill.exe로 업데이트한 후 다시 시도하세요.\r\n" + folder);
             }
             return;
         }
+        Directory.CreateDirectory(home);
+        Peer.CheckPath(home);
         Directory.CreateDirectory(Path.GetDirectoryName(folder));
         Peer.CheckPath(Path.GetDirectoryName(folder));
         string stage = Path.Combine(home, ".air-desk-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(stage, "agents"));
-        for (int i = 0; i < names.Length; i++) {
-            using (var file = File.Open(Path.Combine(stage, names[i]), FileMode.CreateNew, FileAccess.Write))
-                file.Write(files[i], 0, files[i].Length);
+        if (Directory.Exists(stage) || File.Exists(stage)) throw new IOException("새 스킬 설치 폴더가 필요합니다.");
+        int created = 0;
+        Directory.CreateDirectory(stage);
+        try {
+            Peer.CheckPath(stage);
+            for (int i = 0; i < names.Length; i++) {
+                string target = Path.Combine(stage, names[i].Replace('/', '\\'));
+                string dir = Path.GetDirectoryName(target);
+                Directory.CreateDirectory(dir);
+                Peer.CheckPath(dir);
+                using (var file = File.Open(target, FileMode.CreateNew, FileAccess.Write)) {
+                    created++;
+                    file.Write(files[i], 0, files[i].Length);
+                }
+                if (!SameSkillFile(target, files[i])) throw new IOException("저장한 스킬 파일이 원본과 다릅니다.");
+            }
+            Peer.CheckPath(Path.GetDirectoryName(folder));
+            Directory.Move(stage, folder); // Never merge into a competing installation.
+        } catch {
+            // Only touch the known staging files. Do not recurse or follow links.
+            Peer.CheckPath(stage);
+            foreach (var name in names.Take(created)) {
+                string target = Path.Combine(stage, name.Replace('/', '\\'));
+                if (File.Exists(target)) { Peer.CheckPath(target); File.Delete(target); }
+            }
+            foreach (var sub in new[] { "agents", "scripts" }) {
+                string dir = Path.Combine(stage, sub);
+                if (Directory.Exists(dir)) { Peer.CheckPath(dir); Directory.Delete(dir); }
+            }
+            Directory.Delete(stage);
+            throw;
         }
-        Directory.Move(stage, folder); // Fails if a competing setup created the target.
     }
 
     public static string Install() {

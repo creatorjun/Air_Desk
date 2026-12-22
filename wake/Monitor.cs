@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace AirDesk.Wake
 {
-    // All state transitions occur on the UI synchronization context. AirDesk's
+    // Run processes requests serially. Only the UI host calls Begin. AirDesk's
     // ledger serializes acceptance with concurrent clients on the same PC.
     internal sealed class Monitor
     {
@@ -74,9 +74,17 @@ namespace AirDesk.Wake
                         ct.ThrowIfCancellationRequested();
                         var job = item.job;
                         if (job.status != "pending" || job.origin == node || observed.Contains(job.id)) continue;
+                        if (Testbed.IsRequest(job))
+                        {
+                            observed.Add(job.id);
+                            try { await Testbed.Receive(client, job, node, log, ct); }
+                            catch (OperationCanceledException) { throw; }
+                            catch (Exception) { log("시험 상태 확인 필요  " + job.id); review(job.id); }
+                            continue;
+                        }
                         if (!BudgetAvailable()) {
                             status("Codex 호출 한도에 따라 대기 중");
-                            break;
+                            continue;
                         }
                         observed.Add(job.id);
                         try { await Handle(job, node, ct); }
@@ -155,8 +163,10 @@ namespace AirDesk.Wake
             recent.Enqueue(DateTime.UtcNow);
             // Wake is a notification, never an authority. A paired local
             // self-check does not need an available cloud model.
+            bool acknowledged = false;
             try {
                 string route = await CodexRunner.Run(job.id, job.kind, diagnostic, ct);
+                acknowledged = route == "AIRDESK_DIAGNOSTIC";
                 log("Codex 응답  " + route);
             }
             catch (OperationCanceledException) { throw; }
@@ -186,6 +196,7 @@ namespace AirDesk.Wake
             try
             {
                 result = await Task.Run(() => Diagnostic.Perform(token, node), ct);
+                result += acknowledged ? " codex=ack" : " codex=unavailable";
                 success = true;
             }
             catch (OperationCanceledException) { throw; }
@@ -214,6 +225,7 @@ namespace AirDesk.Wake
                 return;
             }
             log("상대가 결과 수신을 확인했습니다.  " + job.id);
+            if (parent != null) Testbed.Remember(parent, job.id);
             if (parent != null || await Online(ct) != node) return;
             var reverse = await client.Request(Protocol.Return(token, job.id), ct);
             tracking.Add(reverse.job.id, token);

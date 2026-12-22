@@ -40,8 +40,10 @@ namespace AirDesk.Files
         {
             return Task.Run(async () =>
             {
-                var info = new ProcessStartInfo(Upgrade.Binary, "file " + String.Join(" ", args.Select(Quote))) {
-                    WorkingDirectory = Path.GetDirectoryName(Upgrade.Binary), CreateNoWindow = true,
+                string binary = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                                             @"AirDesk\air-desk.exe");
+                var info = new ProcessStartInfo(binary, "file " + String.Join(" ", args.Select(Quote))) {
+                    WorkingDirectory = Path.GetDirectoryName(binary), CreateNoWindow = true,
                     UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = new UTF8Encoding(false, true),
                     StandardErrorEncoding = Encoding.UTF8

@@ -13,6 +13,7 @@ namespace AirDesk.Wake
     internal sealed class NodeStatus
     {
         public string node { get; set; }
+        public string peer_ip { get; set; }
         public bool loopback { get; set; }
         public Link link { get; set; }
         public int unsent { get; set; }
@@ -21,6 +22,8 @@ namespace AirDesk.Wake
     internal sealed class Link
     {
         public bool online { get; set; }
+        public bool files { get; set; }
+        public long? last_seen { get; set; }
     }
 
     internal sealed class Entry
@@ -104,6 +107,11 @@ namespace AirDesk.Wake
         public Task<Entry> Request(string instruction, CancellationToken ct)
         {
             return Call<Entry>("pc_request", new { kind = "task", instruction }, ct);
+        }
+
+        public Task<Entry> Cancel(string id, CancellationToken ct)
+        {
+            return Call<Entry>("pc_cancel", new { id }, ct);
         }
 
         static Task<T> Call<T>(string name, object args, CancellationToken ct) where T : class

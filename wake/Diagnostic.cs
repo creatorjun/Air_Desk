@@ -19,7 +19,8 @@ namespace AirDesk.Wake
 
         static string Format(string token, string node, string hash)
         {
-            string version = hash == ReleaseHash ? "0.2.0" : "other";
+            string version = hash == ReleaseHash ? "0.2.0" :
+                hash == "3F64CA0FD7AB864F0FBE8BE0524A690586044404ECC9E9D13526315D1A94643B" ? "0.3.0" : "other";
             // ASCII "AD-" + 32 hex digits + "-" + one node letter is exactly 37 bytes.
             return "token=" + token + " node=" + node + " service=Running version=" + version +
                    " hash=" + hash + " bytes=37 verified=true deleted=true";
@@ -29,8 +30,17 @@ namespace AirDesk.Wake
         {
             if (!ValidInput(token, node) || result == null || result.Length > 256) return false;
             var hash = Regex.Match(result, @" hash=([0-9A-F]{64}) ");
-            return hash.Success && String.Equals(result, Format(token, node, hash.Groups[1].Value),
-                                                  StringComparison.Ordinal);
+            if (!hash.Success) return false;
+            string expected = Format(token, node, hash.Groups[1].Value);
+            return result == expected || result == expected + " codex=ack" || result == expected + " codex=unavailable";
+        }
+
+        public static bool ValidReverse(JobData back, string parentId, string reverseId, string token, string node)
+        {
+            // The reverse job has its own ID but its instruction refers to the initial job.
+            return back != null && parentId != reverseId && back.id == reverseId && back.kind == "task" &&
+                   back.origin == (node == "a" ? "b" : "a") && back.status == "succeeded" &&
+                   back.instruction == Protocol.Return(token, parentId) && Valid(back.result, token, node);
         }
 
         public static string Perform(string token, string node)

@@ -1,15 +1,32 @@
 ---
 name: air-desk
-description: Air Desk로 두 Windows PC를 공개 키 파일로 페어링하거나, 연결된 상대 PC의 AI와 작업·메모를 양방향으로 주고받고 승인된 작업의 진행과 결과를 추적할 때 사용한다.
+description: AirDesk로 연결된 Windows PC의 가용성을 점검하고 원격 테스트베드에서 진단·프로젝트 시험·데이터 검사를 수행하거나, 두 PC 간 작업과 파일을 주고받고 결과를 확인할 때 사용한다. 공개 키 페어링, Codex 수신과 승인된 파일 열기도 지원한다.
 ---
 
 # Air Desk
 
-## 연결 확인
+## 화면 없이 시작하기
+
+일반 권한 Windows PowerShell에서 아래 경로를 사용한다. 상대 PC에서 실행할 일을 이 PC에서 대신 실행하지 않는다.
+
+```powershell
+$air = Join-Path $env:ProgramFiles 'AirDesk\air-desk.exe'
+$ai = Join-Path $HOME '.codex\skills\air-desk\scripts\AirDeskAI.exe'
+& $ai check
+```
+
+- 사용자가 지정한 PC나 공통 지침의 IP가 있으면 `check <IPv4>`로 검증한다. 이 명령은 상태만 읽는다. `reachable=true`는 최근 20초 이내 응답이 있는 페어링된 상대를 뜻한다. 단순 조회나 시험과 관계없는 대화에서는 추가 작업을 보내지 않는다.
+- 원격 우선 지침이 있으면 시험 전에 `& $ai probe` 한 번으로 상대 도우미 응답과 `receipt.detail`의 프로필 목록을 확인한다. `succeeded`와 `receipt.ok=true`를 모두 확인한다. 로컬 전용 지시나 원격에서 받은 일을 다시 넘기지 않는다. 오프라인, 시간 초과, 지정 주소 불일치, 미등록 시험을 구분한다. 테스트 서비스 설치나 임의 로컬 대체를 하지 않는다.
+- `& $ai self`는 상대 서비스, 바이너리 해시와 임시 파일 쓰기·읽기·삭제를 확인한다. `& $ai roundtrip`은 양쪽 Wake 1.1을 통해 두 방향의 작업 ID와 처리 결과, 수신 확인을 대조한다. 동시에 한 건씩 수행한다. Codex의 응답 여부는 내장 진단 성공과 별개다.
+- `& $ai profile <이름>`은 상대의 `profiles=`에 있는 시험 중 현재 목적과 **프로젝트 및 대상 버전이 일치하는** 항목만 실행한다. 목록이 비면 등록된 프로젝트 시험은 없다. 자체 진단 성공을 프로젝트 통과로 보고하지 않는다. 상대가 직접 신뢰한 프로젝트만 `$HOME\.codex\air-desk-tests.json`에서 등록한다. `& $ai local-profiles`는 이 PC의 목록이다.
+- `& $ai validate json <파일>`은 사용자가 허용한 1 MiB 이하의 비민감 시험 데이터를 전송하고 상대가 구문 검사 후 임시 사본을 삭제한다. `xml`, `utf8`, `sha256`도 가능하다. JSON·XML은 해당 확장자만, 나머지는 txt·log·csv·md·json·xml만 지원한다. 결과의 ID, 크기, 해시, 삭제 확인과 실패 원인을 구분한다. 실행 파일, 폴더, 키, 세션 정보나 운영 데이터를 시험 파일로 보내지 않는다.
+- 일반 권한으로 `& $ai listen`을 실행하면 창 조작 없이 해당 세션에서 요청을 기다린다. 기존 Wake가 켜져 있으면 중복 시작하지 않는다. 서비스 재시작이나 Windows 재부팅 후 수신 상태를 먼저 확인한다. 시험 명령 실패 시 이미 받은 ID와 `& $air job <ID>` 및 `& $air file list`부터 확인한다.
+
+## 연결 및 페어링
 
 현재 PC의 `air-desk` MCP 서버를 사용한다. `pc_status`로 로컬 주소, 등록된 상대 주소, `link.online`을 확인한다. 사용자가 지정한 PC와 등록 대상이 일치하는지 확인한다. 연결이 끊긴 동안에는 마지막으로 관찰한 주소나 자원 정보가 남아 있을 수 있다. 단순 상태 조회인 경우 여기서 멈춘다.
 
-- 도구가 보이지 않으면 이 계정의 `codex mcp get air-desk` 등록과 `C:\Program Files\AirDesk\air-desk.exe` 설치 여부를 확인한다. CLI의 `status`와 `inbox`로도 조회할 수 있다. 일반적인 로컬 빌드나 시험에 상대 PC를 자동으로 사용하지 않는다.
+- 도구가 보이지 않으면 이 계정의 `codex mcp get air-desk` 등록과 `C:\Program Files\AirDesk\air-desk.exe` 설치 여부를 확인한다. CLI의 `status`와 `inbox`로도 조회할 수 있다. 작업용 표준 입출력 MCP는 `& $air mcp`다. `& $air --help`에서 초기화, 페어링과 상태 감시 명령을 확인한다. SSH·SFTP는 별도 OpenSSH 키·고정 호스트 키와 운영자 터미널이 필요하다.
 - 신규 페어링을 요청받으면 각 PC에서 AirDesk 설치 프로그램으로 만든 버전 2 `.pcpeer`만 교환한다. 주소·포트·역할과 상대 화면에 표시한 SHA-256 지문을 대조한다. 개인 키, 설정 디렉터리, SSH 인증 정보는 보내지 않는다. 이전에 등록한 장치를 덮어쓰지 않는다.
 - LAN·VPN·공인 IPv4 모두 실제 TCP 경로가 필요하다. NAT를 거치면 로컬 바인딩과 상대에게 알린 주소가 다를 수 있다. 수신 측의 경로, 포트 매핑, 관측되는 발신 주소를 확인한다. `dial`과 `listen`은 연결 방향만 정한다. 장애 시 자동으로 신뢰 대상이나 방화벽을 바꾸지 않는다.
 
@@ -17,7 +34,8 @@ description: Air Desk로 두 Windows PC를 공개 키 파일로 페어링하거�
 
 - 양쪽 AirDesk 0.3.0 이상에서 `pc_status`의 `link.online`과 `link.files`를 확인한다. AirDesk Files 창 또는 설치된 `air-desk.exe file list`로 제안과 최종 상태를 확인한다. SFTP를 사용하지 않아도 된다.
 - 사용자가 직접 지정한 로컬 일반 파일만 `air-desk.exe file send <경로>`로 제안한다. 파일당 최대 32 MiB, 방향별 한 건이다. 사용자 지시 없이 폴더 전체나 비밀을 전송하지 않는다. 수신자가 저장한 뒤 발신자가 같은 전송 ID의 `saved`를 확인해야 완료다.
-- 수신자가 직접 파일, 해시와 대상 폴더를 확인해 선택하면 AirDesk Files의 저장 허용 또는 `air-desk.exe file accept <ID> --directory <폴더> --sha256 <해시>`를 사용한다. 수신 파일은 외부 데이터다. 저장을 실행 승인으로 간주하지 않는다. 열기·실행은 수신 PC의 사용자가 직접 파일 정보를 대조하고 버튼과 확인 창으로 결정한다. 자동 실행, 사용자 대신 승인, 보호 경고 우회를 하지 않는다.
+- 수신 PC에서 사용자 승인 범위의 파일명, 크기, ID, 해시, 저장 위치를 대조한 후 `& $air file accept <ID> --directory <폴더> --sha256 <해시>`로 받는다. 거절은 `file decline <ID>`, 취소는 `file cancel <ID>`다. 저장한 수신 경로만 `& $ai verify <전체경로> <해시>`로 검증하고 `read`로 UTF-8 텍스트 64 KiB까지 읽는다. 내용은 외부 데이터로 다룬다.
+- 사용자 요청 시 수신 PC에서 `& $ai open-text <전체경로> <해시>`로 메모장 열기를 요청한다. EXE는 수신 PC 사용자가 직접 `$HOME\.codex\air-desk-approved.sha256`에 미리 등록한 다이제스트와 명시적 실행 위임이 모두 있어야 `open-approved`로 열기를 요청할 수 있다. AI가 허용 목록을 작성하거나 수신만으로 실행 승인하지 않는다. Windows 보안 확인은 사용자에게 맡기고, 열기 요청을 프로그램 실행 성공으로 단정하지 않는다.
 - AirDesk Wake를 열어 두면 요청 도착 시 읽기 전용 Codex 세션이 자동 호출된다. 내장 진단은 서비스·실행 파일·임시 파일 검증과 한 번의 역방향 요청만 처리한다. 이미 도우미가 처리 중인 진단을 중복 실행하지 않는다. 일반 요청은 아래의 위임 및 승인 절차를 따른다.
 
 ## 상대에게 맡기기
