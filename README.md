@@ -4,6 +4,8 @@ AirDesk는 두 Windows PC의 AI가 작업을 주고받도록 연결합니다. �
 
 [AI와 화면 작업](docs/computer-use.md) · [구조와 빌드](docs/implementation.md) · [병렬 성능 측정](docs/performance.md) · [검증 결과와 범위](docs/validation.md)
 
+**수신 시 Codex 자동 호출**은 [AirDesk Wake](docs/wake.md)를 사용합니다. 기존 서비스를 재설치하거나 키를 다시 교환할 필요가 없습니다. 두 PC에서 보조 앱을 열면 한쪽의 **양방향 진단** 버튼으로 두 PC의 작업 실행과 결과 회신을 확인할 수 있습니다.
+
 | 원하는 일 | 준비할 것 |
 | --- | --- |
 | IP 변경 알림, 연결 상태, CPU 수·메모리 확인, 작업 전달 | 양쪽의 AirDesk 서비스, 서로 교환한 공개 키 파일, 연결 가능한 IPv4 경로 |
