@@ -13,10 +13,13 @@ if (Test-Path -LiteralPath $output) { throw "Installer already exists: $output" 
 
 $manifest = Join-Path $PSScriptRoot 'setup.manifest'
 $source = Join-Path $PSScriptRoot 'AirDeskSetup.cs'
+$icon = Join-Path $root 'assets\AirDesk.ico'
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001', '/warnaserror+',
+    "/win32icon:$icon", "/resource:$icon,AirDesk.ico",
     '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.ServiceProcess.dll',
     '/reference:System.IO.Compression.dll,System.Runtime.Serialization.dll',
-    "/win32manifest:$manifest", "/resource:$archive,AirDesk.Payload", "/out:$output", $source)
+    "/win32manifest:$manifest", "/resource:$archive,AirDesk.Payload", "/out:$output", $source,
+    (Join-Path $root 'windows\AirDeskForm.cs'))
 & $compiler @options
 if ($LASTEXITCODE -ne 0) { throw "Setup compilation failed ($LASTEXITCODE)." }
 Get-FileHash -LiteralPath $output -Algorithm SHA256

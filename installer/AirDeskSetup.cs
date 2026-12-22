@@ -378,7 +378,7 @@ static class UserSetup {
     }
 }
 
-sealed class Launcher : Form {
+sealed class Launcher : AirDeskForm {
     public Launcher() {
         Text = "AirDesk 설치 도우미";
         Font = new Font("Malgun Gothic", 10);
@@ -413,7 +413,7 @@ sealed class Launcher : Form {
     }
 }
 
-sealed class SetupWindow : Form {
+sealed class SetupWindow : AirDeskForm {
     readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AirDesk");
     readonly TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
     readonly TextBox account = new TextBox();
