@@ -2,12 +2,14 @@
 use crate::{
     Agent,
     config::Config,
+    framing::{read, write},
     jobs::Command,
-    wire::{read, write},
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::{io, mem, os::windows::io::AsRawHandle, path::Path, ptr, time::Duration};
+use tokio::task::JoinSet;
 use tokio::{
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
     time::{sleep, timeout},
@@ -21,7 +23,7 @@ use windows_sys::Win32::{
 };
 
 fn name(cfg: &Config) -> String {
-    format!(r"\\.\pipe\PCControl-{}", cfg.instance)
+    format!(r"\\.\pipe\AirDesk-{}", cfg.instance)
 }
 fn server(cfg: &Config, first: bool) -> Result<NamedPipeServer> {
     let sd = format!(
@@ -59,26 +61,55 @@ fn server(cfg: &Config, first: bool) -> Result<NamedPipeServer> {
 pub fn open(cfg: &Config) -> Result<NamedPipeServer> {
     server(cfg, true)
 }
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Response {
+    Value { value: Value },
+    Error { error: String },
+}
+
+const TIMEOUT: Duration = Duration::from_secs(8);
+const WAIT_TIMEOUT: Duration = Duration::from_secs(28);
+
+async fn handle(
+    agent: Agent,
+    mut pipe: NamedPipeServer,
+    waits: std::sync::Arc<tokio::sync::Semaphore>,
+) -> Result<()> {
+    let req = timeout(TIMEOUT, read::<_, Command>(&mut pipe, 32 * 1024)).await??;
+    let waiting = matches!(req, Command::Wait);
+    let result = if waiting {
+        match waits.try_acquire() {
+            Ok(_permit) => timeout(WAIT_TIMEOUT, agent.command(req)).await?,
+            Err(_) => Err(anyhow::anyhow!("too many active inbox waits")),
+        }
+    } else {
+        timeout(TIMEOUT, agent.command(req)).await?
+    };
+    let reply = match result {
+        Ok(value) => Response::Value { value },
+        Err(err) => Response::Error {
+            error: err.to_string(),
+        },
+    };
+    timeout(TIMEOUT, write(&mut pipe, &reply, MAX_RESPONSE)).await??;
+    // Keep the pipe alive until the client has consumed the response.
+    let _ = timeout(TIMEOUT, tokio::io::AsyncReadExt::read_u8(&mut pipe)).await;
+    Ok(())
+}
+
 pub async fn listen(agent: Agent, mut next: NamedPipeServer) -> Result<()> {
+    let mut clients = JoinSet::new();
+    let waits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
     loop {
+        while clients.try_join_next().is_some() {}
+        if clients.len() >= 64 {
+            clients.join_next().await;
+        }
         next.connect().await?;
-        let mut pipe = next;
+        let pipe = next;
         next = server(&agent.cfg, false)?;
-        let a = agent.clone();
-        tokio::spawn(async move {
-            let _ = timeout(Duration::from_secs(8), async {
-                let req = read::<_, Command>(&mut pipe, 32 * 1024).await?;
-                let reply = match a.command(req).await {
-                    Ok(value) => json!({"value":value}),
-                    Err(err) => json!({"error":err.to_string()}),
-                };
-                write(&mut pipe, &reply, MAX_RESPONSE).await?;
-                // Keep the pipe open until the client has actually read the response.
-                let _ = tokio::io::AsyncReadExt::read_u8(&mut pipe).await;
-                Ok::<(), anyhow::Error>(())
-            })
-            .await;
-        });
+        clients.spawn(handle(agent.clone(), pipe, waits.clone()));
     }
 }
 
@@ -89,7 +120,7 @@ fn verify_service(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Re
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    let service = manager.open_service("PCControl", ServiceAccess::QUERY_STATUS)?;
+    let service = manager.open_service("AirDesk", ServiceAccess::QUERY_STATUS)?;
     let status = service.query_status()?;
     let mut pid = 0;
     // SAFETY: the borrowed pipe handle remains open for the duration of this call.
@@ -105,25 +136,30 @@ fn verify_service(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Re
 
 pub async fn call(dir: &Path, request: Value) -> Result<Value> {
     let cfg = Config::read(dir)?;
-    timeout(Duration::from_secs(8), async {
+    let deadline = if request["op"] == "wait" {
+        WAIT_TIMEOUT
+    } else {
+        TIMEOUT
+    };
+    timeout(deadline, async {
         let mut pipe = loop {
             match ClientOptions::new().security_qos_flags(0).open(name(&cfg)) {
                 Ok(p) => break p,
-                Err(e) if e.raw_os_error() == Some(231) => sleep(Duration::from_millis(40)).await,
-                Err(e) => return Err(e).context("PC Control is not running or access denied"),
+                Err(e) if e.raw_os_error() == Some(231) => sleep(Duration::from_millis(3)).await,
+                Err(e) => return Err(e).context("AirDesk is not running or access denied"),
             }
         };
         if !cfg.loopback {
             verify_service(&pipe)?;
         }
         write(&mut pipe, &request, 32 * 1024).await?;
-        let response: Value = read(&mut pipe, MAX_RESPONSE).await?;
+        let mut response: Value = read(&mut pipe, MAX_RESPONSE).await?;
         if let Some(e) = response["error"].as_str() {
             bail!("{e}")
         }
         response
-            .get("value")
-            .cloned()
+            .get_mut("value")
+            .map(Value::take)
             .context("invalid local response")
     })
     .await

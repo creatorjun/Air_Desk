@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 /// Both roles use this SAN. The separately paired certificate identifies the device.
-pub const SERVER_NAME: &str = "pc-control.local";
+pub const SERVER_NAME: &str = "air-desk.local";
 
 pub fn fingerprint(der: &[u8]) -> String {
     hex::encode(Sha256::digest(der))
@@ -117,7 +117,7 @@ mod tests {
     async fn paired_devices_authenticate_and_reject_other_pins() -> Result<()> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root =
-            std::env::temp_dir().join(format!("pc-control-tls-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("air-desk-tls-{}-{nonce}", std::process::id()));
         fs::create_dir(&root)?;
         let a = root.join("a");
         let b = root.join("b");

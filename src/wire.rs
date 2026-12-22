@@ -1,46 +1,30 @@
 //! Single full-duplex transport. Certificate order determines who dials, independent of the operator.
 use crate::{
     Agent,
-    config::Side,
-    jobs::{Book, DeliveryError, Job, ReceiveError, Status, now},
+    application::{Jobs, Receipt, Update},
+    framing::{read, write, write_many},
+    jobs::{DeliveryError, Job, Side, Status, now},
     tls,
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpSocket, TcpStream},
     sync::mpsc,
-    time::{interval, sleep, timeout},
+    time::{Instant, MissedTickBehavior, interval_at, sleep, timeout},
 };
 use tokio_rustls::TlsStream;
 use uuid::Uuid;
 const LIMIT: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(20);
-
-pub async fn read<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R, limit: usize) -> Result<T> {
-    let n = r.read_u32().await? as usize;
-    ensure!((1..=limit).contains(&n), "invalid frame size");
-    let mut buf = vec![0; n];
-    r.read_exact(&mut buf).await?;
-    Ok(serde_json::from_slice(&buf)?)
-}
-pub async fn write<W: AsyncWrite + Unpin, T: Serialize>(
-    w: &mut W,
-    value: &T,
-    limit: usize,
-) -> Result<()> {
-    let buf = serde_json::to_vec(value)?;
-    ensure!(buf.len() <= limit, "frame too large");
-    w.write_u32(buf.len() as u32).await?;
-    w.write_all(&buf).await?;
-    w.flush().await?;
-    Ok(())
-}
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const BATCH: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -96,16 +80,31 @@ enum Packet {
     Nack(Uuid, Status, DeliveryError),
 }
 
-fn job_reply(book: &mut Book, job: Job) -> Option<Packet> {
-    let (id, status) = (job.id, job.status);
-    match book.receive(job) {
-        Ok(()) => Some(Packet::Ack(id, status)),
-        Err(ReceiveError::Nack(reason)) => Some(Packet::Nack(id, status, reason)),
-        // Withhold the receipt on temporary errors. The peer retains the
-        // dirty record and resends it on the next heartbeat.
-        Err(ReceiveError::Retry) => None,
+impl From<Receipt> for Packet {
+    fn from(receipt: Receipt) -> Self {
+        match receipt {
+            Receipt::Ack(id, status) => Self::Ack(id, status),
+            Receipt::Nack(id, status, error) => Self::Nack(id, status, error),
+        }
     }
 }
+
+// A job's payload is immutable within a status. Keep at most the current
+// dirty snapshot and forget it on reconnect. The ledger owns all retries.
+#[derive(Default)]
+struct Sent(HashMap<Uuid, Status>);
+
+impl Sent {
+    fn select(&mut self, mut dirty: Vec<Job>, retry: bool) -> Vec<Job> {
+        let current = dirty.iter().map(|j| (j.id, j.status)).collect();
+        if !retry {
+            dirty.retain(|j| self.0.get(&j.id) != Some(&j.status));
+        }
+        self.0 = current;
+        dirty
+    }
+}
+
 async fn connect(a: &Agent) -> Result<TlsStream<TcpStream>> {
     let c = &a.cfg;
     let tls = match c.side() {
@@ -145,107 +144,148 @@ async fn connect(a: &Agent) -> Result<TlsStream<TcpStream>> {
     Ok(tls)
 }
 
-async fn exchange(a: &Agent, mut stream: TlsStream<TcpStream>) -> Result<()> {
-    let cfg = &a.cfg;
-    timeout(Duration::from_secs(6),async{
-        write(&mut stream,&Packet::Hello{version:1,side:cfg.side(),address:cfg.local_ip},LIMIT).await?;
-        let p:Packet=read(&mut stream,LIMIT).await?;
-        ensure!(matches!(p,Packet::Hello{version:1,side,address} if side!=cfg.side() && address==cfg.peer()),"unexpected protocol version, side or address");
-        Ok::<_,anyhow::Error>(())
-    }).await??;
-    {
-        let mut l = a.link.lock().await;
-        l.online = true;
-        l.connected_at = Some(now());
-        l.last_seen = Some(now());
-        l.error = None;
-    }
-    let (mut r, mut w) = tokio::io::split(stream);
-    let (tx, mut rx) = mpsc::channel(256);
-    // Never cancel a partially read length prefix to send a heartbeat.
-    let reader = async {
-        loop {
-            let packet: Packet = timeout(DEADLINE, read(&mut r, LIMIT))
-                .await
-                .context("heartbeat timeout")??;
-            a.link.lock().await.last_seen = Some(now());
+// One reader owns the stream until the session ends. The queues only carry
+// complete frames, so a pending ledger commit never interrupts a partial read.
+async fn read_packets(
+    mut r: impl AsyncRead + Unpin,
+    link: &tokio::sync::Mutex<crate::Link>,
+    updates: mpsc::Sender<Update>,
+) -> Result<()> {
+    loop {
+        let packet: Packet = timeout(DEADLINE, read(&mut r, LIMIT))
+            .await
+            .context("heartbeat timeout")??;
+        let update = {
+            let mut link = link.lock().await;
+            link.last_seen = Some(now());
             match packet {
                 Packet::Hello { .. } => anyhow::bail!("duplicate hello"),
                 Packet::State(info, resources) => {
                     info.validate()?;
-                    let mut l = a.link.lock().await;
-                    l.peer_resources = Some(resources);
-                    if l.peer.as_ref() != Some(&info) {
-                        l.peer = Some(info);
-                        l.peer_changed_at = Some(now());
-                        l.revision += 1;
+                    link.peer_resources = Some(resources);
+                    if link.peer.as_ref() != Some(&info) {
+                        link.peer = Some(info);
+                        link.peer_changed_at = Some(now());
+                        link.revision += 1;
                     }
+                    continue;
                 }
-                Packet::Job(job) => {
-                    let reply = job_reply(&mut *a.book.lock().await, job);
-                    if let Some(reply) = reply {
-                        tx.try_send(reply).context("ack queue full")?;
+                Packet::Job(job) => Update::Job(job),
+                Packet::Ack(id, status) => Update::Ack(id, status, None),
+                Packet::Nack(id, status, error) => Update::Ack(id, status, Some(error)),
+            }
+        };
+        updates.send(update).await.context("update queue closed")?;
+    }
+}
+
+async fn apply_updates(
+    book: &Jobs,
+    mut updates: mpsc::Receiver<Update>,
+    replies: mpsc::Sender<Vec<Receipt>>,
+) -> Result<()> {
+    loop {
+        let mut batch = Vec::new();
+        if updates.recv_many(&mut batch, BATCH).await == 0 {
+            return Ok(());
+        }
+        // A failed commit produces no receipts. The sender keeps its dirty
+        // records and retries at the next heartbeat or when it reconnects.
+        if let Ok(receipts) = book.remote(batch).await
+            && !receipts.is_empty()
+        {
+            replies
+                .send(receipts)
+                .await
+                .context("receipt queue closed")?;
+        }
+    }
+}
+
+enum Wake {
+    Heartbeat,
+    Jobs,
+    Addresses,
+    Replies(Vec<Receipt>),
+}
+
+async fn write_packets(
+    a: &Agent,
+    mut w: impl AsyncWrite + Unpin,
+    mut replies: mpsc::Receiver<Vec<Receipt>>,
+) -> Result<()> {
+    let mut timer = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut interfaces = a.interfaces.clone();
+    let mut wan = a.wan.clone();
+    let mut sent = Sent::default();
+    let mut event = Wake::Heartbeat;
+    loop {
+        if matches!(event, Wake::Heartbeat | Wake::Addresses) {
+            let state = Packet::State(a.addresses(), Resources::sample());
+            timeout(DEADLINE, write(&mut w, &state, LIMIT)).await??;
+        }
+        match event {
+            Wake::Replies(receipts) => {
+                let packets = receipts.into_iter().map(Packet::from);
+                timeout(DEADLINE, write_many(&mut w, packets, LIMIT)).await??;
+            }
+            Wake::Heartbeat | Wake::Jobs => {
+                if let Ok(dirty) = a.book.pending().await {
+                    let jobs = sent.select(dirty, matches!(event, Wake::Heartbeat));
+                    if !jobs.is_empty() {
+                        let packets = jobs.into_iter().map(Packet::Job);
+                        timeout(DEADLINE, write_many(&mut w, packets, LIMIT)).await??;
                     }
-                }
-                // A failed local commit leaves the record dirty and retryable.
-                Packet::Ack(id, status) => {
-                    let _ = a.book.lock().await.ack(id, status, None);
-                }
-                Packet::Nack(id, status, error) => {
-                    let _ = a.book.lock().await.ack(id, status, Some(error));
                 }
             }
+            Wake::Addresses => {}
         }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    };
-    let writer = async {
-        let mut timer = interval(Duration::from_secs(5));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut interfaces = a.interfaces.clone();
-        let mut wan = a.wan.clone();
-        loop {
-            let packet = tokio::select! {
-                Some(ack)=rx.recv()=>Some(ack),
-                _=timer.tick()=>None,
-                Ok(())=interfaces.changed()=>Some(Packet::State(a.addresses(),Resources::sample())),
-                Ok(())=wan.changed()=>Some(Packet::State(a.addresses(),Resources::sample())),
-                _=a.notify.notified()=>None,
-            };
-            if let Some(p) = packet {
-                timeout(DEADLINE, write(&mut w, &p, LIMIT)).await??;
-            } else {
-                timeout(
-                    DEADLINE,
-                    write(
-                        &mut w,
-                        &Packet::State(a.addresses(), Resources::sample()),
-                        LIMIT,
-                    ),
-                )
-                .await??;
-                let pending = {
-                    let mut book = a.book.lock().await;
-                    // Retry failed housekeeping without sending expired work
-                    // or dropping the link.
-                    if book.expire().is_err() {
-                        continue;
-                    }
-                    book.records
-                        .values()
-                        .filter(|e| e.dirty)
-                        .map(|e| e.job.clone())
-                        .collect::<Vec<_>>()
-                };
-                for job in pending {
-                    timeout(DEADLINE, write(&mut w, &Packet::Job(job), LIMIT)).await??;
-                }
-            }
-        }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    };
-    tokio::select! { res=reader=>res,res=writer=>res }
+        event = tokio::select! {
+            Some(batch) = replies.recv() => Wake::Replies(batch),
+            _ = timer.tick() => Wake::Heartbeat,
+            Ok(()) = interfaces.changed() => Wake::Addresses,
+            Ok(()) = wan.changed() => Wake::Addresses,
+            _ = a.book.outgoing.notified() => Wake::Jobs,
+        };
+    }
+}
+
+async fn exchange(a: &Agent, mut stream: TlsStream<TcpStream>) -> Result<()> {
+    let cfg = &a.cfg;
+    timeout(Duration::from_secs(6), async {
+        let hello = Packet::Hello {
+            version: 1,
+            side: cfg.side(),
+            address: cfg.advertise_ip,
+        };
+        write(&mut stream, &hello, LIMIT).await?;
+        let peer: Packet = read(&mut stream, LIMIT).await?;
+        ensure!(
+            matches!(peer, Packet::Hello { version: 1, side, address }
+                if side != cfg.side() && address == cfg.peer()),
+            "unexpected protocol version, side or address"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    {
+        let mut link = a.link.lock().await;
+        link.online = true;
+        link.connected_at = Some(now());
+        link.last_seen = Some(now());
+        link.error = None;
+    }
+    let (r, w) = tokio::io::split(stream);
+    let (tx, updates) = mpsc::channel(BATCH);
+    let (replies, rx) = mpsc::channel(4);
+    // Backpressure is local to this connection. No tasks outlive a reconnect.
+    tokio::try_join!(
+        read_packets(r, &a.link, tx),
+        apply_updates(&a.book, updates, replies),
+        write_packets(a, w, rx),
+    )?;
+    Ok(())
 }
 
 pub async fn maintain(a: Agent) -> Result<()> {
@@ -275,47 +315,84 @@ pub async fn maintain(a: Agent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
+
     #[test]
-    fn negative_receipt_is_per_job_and_storage_errors_remain_retryable() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("not-created-yet");
-        let mut main = Book::open(path.clone(), Side::A).unwrap();
-        let mut job = Job {
+    fn notifications_send_changes_heartbeat_and_reconnect_retry_all() {
+        let mut sent = Sent::default();
+        let mut a = Job {
             id: Uuid::new_v4(),
             origin: Side::A,
             kind: crate::jobs::Kind::Note,
             instruction: "read message".into(),
             created: now(),
-            status: Status::Rejected,
+            status: Status::Pending,
             result: None,
         };
-        let reply = job_reply(&mut main, job.clone()).unwrap();
-        let encoded = serde_json::to_vec(&reply).unwrap();
-        assert!(matches!(
-            serde_json::from_slice::<Packet>(&encoded).unwrap(),
-            Packet::Nack(id, Status::Rejected, DeliveryError::UnknownJob) if id == job.id
-        ));
-        job.id = Uuid::new_v4();
-        job.origin = Side::B;
-        job.status = Status::Pending;
-        assert!(job_reply(&mut main, job.clone()).is_none());
-        assert!(main.records.is_empty());
-        std::fs::create_dir(path).unwrap();
-        assert!(matches!(
-            job_reply(&mut main, job.clone()),
-            Some(Packet::Ack(id, Status::Pending)) if id == job.id
-        ));
-        assert_eq!(main.records[&job.id].job, job);
+        let b = Job {
+            id: Uuid::new_v4(),
+            ..a.clone()
+        };
+        assert_eq!(sent.select(vec![a.clone()], false), [a.clone()]);
+        assert_eq!(
+            sent.select(vec![a.clone(), b.clone()], false),
+            std::slice::from_ref(&b)
+        );
+        assert!(sent.select(vec![a.clone(), b.clone()], false).is_empty());
+        a.status = Status::Cancelled;
+        let dirty = vec![a.clone(), b];
+        assert_eq!(sent.select(dirty.clone(), false), [a]);
+        assert_eq!(sent.select(dirty.clone(), true), dirty);
+        assert_eq!(Sent::default().select(dirty.clone(), false), dirty);
+        sent.select(Vec::new(), false);
+        assert!(sent.0.is_empty());
     }
 
     #[tokio::test]
-    async fn limit_before_allocation() {
-        assert!(
-            read::<_, Packet>(&mut &u32::MAX.to_be_bytes()[..], LIMIT)
-                .await
-                .is_err()
-        );
+    async fn partial_prefix_and_full_queue_preserve_receipt_order() -> Result<()> {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let (tx, mut rx) = mpsc::channel(1);
+        let id = Uuid::new_v4();
+        let link = tokio::sync::Mutex::default();
+        let reader = read_packets(server, &link, tx);
+        let exercise = async {
+            let ack = Packet::from(Receipt::Ack(id, Status::Pending));
+            let nack = Packet::from(Receipt::Nack(
+                id,
+                Status::Cancelled,
+                DeliveryError::IdentityConflict,
+            ));
+            let mut next = Vec::new();
+            write_many(&mut next, [&nack, &ack, &nack], LIMIT).await?;
+            write(&mut client, &ack, LIMIT).await?;
+            client.write_all(&next[..2]).await?;
+            assert!(
+                matches!(rx.recv().await, Some(Update::Ack(i, Status::Pending, None)) if i == id)
+            );
+            // The reader now owns an incomplete length prefix. Finish it and
+            // overfill a one-slot channel without dropping any receipts.
+            client.write_all(&next[2..]).await?;
+            for negative in [true, false, true] {
+                let Some(Update::Ack(i, status, error)) = rx.recv().await else {
+                    anyhow::bail!("expected a receipt");
+                };
+                assert_eq!(i, id);
+                if negative {
+                    assert_eq!(status, Status::Cancelled);
+                    assert_eq!(error, Some(DeliveryError::IdentityConflict));
+                } else {
+                    assert_eq!(status, Status::Pending);
+                    assert_eq!(error, None);
+                }
+            }
+            Ok(())
+        };
+        tokio::select! {
+            result = reader => result,
+            result = timeout(Duration::from_secs(2), exercise) => result?,
+        }
     }
+
     #[test]
     fn untrusted_address_is_not_text() {
         assert!(
