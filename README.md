@@ -167,6 +167,8 @@ $hostsFile = Read-Host '호스트 키를 검증한 known_hosts 경로'
 & $pc sftp $account --identity $key --known-hosts $hostsFile
 ```
 
+별칭을 등록한 경우 각 PC에서 Windows OpenSSH의 `ssh.exe -G <별칭>`으로 접속 정보를 확인한 뒤 `ssh.exe <별칭>` 또는 `sftp.exe <별칭>`을 사용합니다. 위 AirDesk 명령은 페어의 등록 주소와 명시한 계정·키 파일을 사용합니다. [양방향 검증 절차](docs/files.md#양방향-ssh-및-sftp-확인)에 따라 각 PC에서 따로 연결을 시작하세요.
+
 대화형 SSH 연결이 끊긴 후에는 다시 접속해야 합니다. 서비스의 재연결은 작업 전달 채널을 복구합니다. 기존 SSH 셸과 실행 중이던 앱 상태까지 복원하지는 않습니다.
 
 ## 운영과 제거

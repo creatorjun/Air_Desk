@@ -12,6 +12,7 @@ namespace AirDesk.Wake
         const string ReleaseHash = "E3DA739B6BDD939EB4F589636AB955F39ABAC63002F0766D36B664050FA7F145";
         const string FilesHash = "3F64CA0FD7AB864F0FBE8BE0524A690586044404ECC9E9D13526315D1A94643B";
         const string IconHash = "E29D01063D1E24A4E69ED91DFEB59FA8FAD36538178D89EBC6E79CDE7B2A0D94";
+        const string PairedSkillHash = "CBD8EC72506018AC52667390833AAF6447F577C42231F58CC281472A5E49B213";
 
         static bool ValidInput(string token, string node)
         {
@@ -22,7 +23,7 @@ namespace AirDesk.Wake
         static string Format(string token, string node, string hash)
         {
             string version = hash == ReleaseHash ? "0.2.0" :
-                hash == FilesHash || hash == IconHash ? "0.3.0" : "other";
+                hash == FilesHash || hash == IconHash || hash == PairedSkillHash ? "0.3.0" : "other";
             // ASCII "AD-" + 32 hex digits + "-" + one node letter is exactly 37 bytes.
             return "token=" + token + " node=" + node + " service=Running version=" + version +
                    " hash=" + hash + " bytes=37 verified=true deleted=true";
