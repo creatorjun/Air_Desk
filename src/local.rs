@@ -6,7 +6,7 @@ use crate::{
     jobs::Command,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{io, mem, os::windows::io::AsRawHandle, path::Path, ptr, time::Duration};
 use tokio::task::JoinSet;
@@ -70,21 +70,34 @@ enum Response {
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(28);
+const MAX_REQUEST: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Control(Command),
+    Transfer(TransferRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferRequest {
+    file: Value,
+}
 
 async fn handle(
     agent: Agent,
     mut pipe: NamedPipeServer,
     waits: std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Result<()> {
-    let req = timeout(TIMEOUT, read::<_, Command>(&mut pipe, 32 * 1024)).await??;
-    let waiting = matches!(req, Command::Wait);
-    let result = if waiting {
-        match waits.try_acquire() {
-            Ok(_permit) => timeout(WAIT_TIMEOUT, agent.command(req)).await?,
+    let req = timeout(TIMEOUT, read::<_, Request>(&mut pipe, MAX_REQUEST)).await??;
+    let result = match req {
+        Request::Transfer(t) => timeout(TIMEOUT, agent.transfers.call(t.file)).await?,
+        Request::Control(Command::Wait) => match waits.try_acquire() {
+            Ok(_permit) => timeout(WAIT_TIMEOUT, agent.command(Command::Wait)).await?,
             Err(_) => Err(anyhow::anyhow!("too many active inbox waits")),
-        }
-    } else {
-        timeout(TIMEOUT, agent.command(req)).await?
+        },
+        Request::Control(cmd) => timeout(TIMEOUT, agent.command(cmd)).await?,
     };
     let reply = match result {
         Ok(value) => Response::Value { value },
@@ -152,7 +165,7 @@ pub async fn call(dir: &Path, request: Value) -> Result<Value> {
         if !cfg.loopback {
             verify_service(&pipe)?;
         }
-        write(&mut pipe, &request, 32 * 1024).await?;
+        write(&mut pipe, &request, MAX_REQUEST).await?;
         let mut response: Value = read(&mut pipe, MAX_RESPONSE).await?;
         if let Some(e) = response["error"].as_str() {
             bail!("{e}")

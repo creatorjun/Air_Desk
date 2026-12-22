@@ -2,7 +2,7 @@
 
 메인과 서브 어디에서든 상대 PC에 작업을 요청할 수 있습니다. 실제 브라우저와 앱은 **대상 PC의 AI가 그 PC의 Computer Use 도구로** 조작합니다. AirDesk는 요청과 상태, 결과를 전달합니다. 화면 스트리밍이나 마우스 입력 전송은 제공하지 않습니다.
 
-**수신 PC의 활성 AI가 `pc_inbox`로 조회하거나 `pc_wait`로 약 20초씩 대기해야 합니다.** 두 PC의 통신 프로그램이 실행 중이어도 Codex 대화가 자동으로 시작되거나 수신 요청이 곧바로 실행되지는 않습니다. 화면 작업은 대상 사용자의 로컬 승인도 필요합니다.
+수신 PC에서 [AirDesk Wake](wake.md)를 열면 새 요청을 감지해 읽기 전용 Codex 세션을 자동 호출합니다. 보조 앱 없이 서비스를 단독으로 사용할 때에는 수신 PC의 활성 AI가 `pc_inbox`로 조회하거나 `pc_wait`로 약 20초씩 대기합니다. 일반 작업은 수신자가 범위를 확인합니다. 화면 작업은 대상 사용자의 로컬 승인도 필요합니다.
 
 ## 양쪽 PC에서 한 번씩 준비하기
 
@@ -15,19 +15,7 @@ codex mcp add air-desk -- 'C:\Program Files\AirDesk\air-desk.exe' mcp
 codex mcp get air-desk
 ```
 
-그다음 압축을 푼 배포 폴더 또는 프로젝트 루트에서 다음 명령으로 [사용자별 스킬 폴더](https://developers.openai.com/codex/skills)에 스킬을 복사합니다. 같은 이름의 파일이 이미 있으면 내용을 비교한 뒤 업데이트하세요.
-
-```powershell
-$skillDir = Join-Path $HOME '.codex\skills\air-desk'
-$skillFile = Join-Path $skillDir 'SKILL.md'
-if (Test-Path -LiteralPath $skillFile) {
-    Write-Output "기존 파일을 유지했습니다. 내용을 비교하세요. $skillFile"
-} else {
-    New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-    Copy-Item -LiteralPath '.\skills\air-desk\SKILL.md' -Destination $skillFile
-    Copy-Item -LiteralPath '.\skills\air-desk\agents' -Destination $skillDir -Recurse
-}
-```
+신규 설치 프로그램의 2번 단계를 마치면 [사용자별 스킬 폴더](https://developers.openai.com/codex/skills)에 스킬, 표시 정보와 AirDeskAI.exe가 설치됩니다. 수동 설치 또는 업그레이드는 일반 사용자 계정으로 Windows ZIP 최상위의 `AirDesk-Skill.exe`를 사용하세요. 창을 열지 않고 설치하려면 [테스트베드 안내](testbed.md)의 `--install` 절차를 따릅니다.
 
 새 Codex 대화에서 `$air-desk`를 선택하고 “이 PC와 연결된 상대 PC의 상태만 확인해 줘”라고 요청합니다. `air-desk` 서버의 `pc_status`가 응답하는지, `local_ip`가 현재 PC의 주소인지, `peer_ip`가 상대의 공개 파일에 있는 주소인지, `link.online`이 참인지 확인합니다. NAT를 사용하면 상대의 사설 어댑터 주소와 등록한 공인 주소가 다를 수 있습니다. 스킬이 보이지 않으면 Codex를 다시 시작하세요.
 
