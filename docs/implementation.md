@@ -138,12 +138,15 @@ cargo build --locked --release
 .\files\Build.ps1
 .\scripts\Package.ps1
 .\installer\Build.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Test-WakeStartup.ps1
 powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Test-Icons.ps1
 ```
 
 실행 파일과 창은 [AirDesk.ico](../assets/AirDesk.ico)의 양방향 화살표를 공유합니다. Rust는 `build.rs`와 `assets/AirDesk.rc`를 통해 Windows SDK의 `rc.exe`를 호출합니다. 자동 탐색에 실패하면 환경 변수 `RC`에 컴파일러의 전체 경로를 지정합니다. C# 빌드는 `/win32icon`으로 실행 파일에 아이콘을 넣고, `windows/AirDeskForm.cs`는 같은 ICO의 내장 리소스에서 창 아이콘을 읽습니다.
 
-마지막 명령은 64비트 Windows PowerShell에서 [아이콘 검사](../tests/Test-Icons.ps1)를 실행합니다. 실행 파일 5개의 아이콘을 원본 크기별로 비교하고, 화면에 표시하지 않은 설치 도우미·설치 창·Files·Wake의 작은 아이콘과 큰 아이콘을 확인합니다. Wake 상단 로고는 100~500%에 해당하는 여섯 크기로 그려 봅니다.
+마지막 두 명령은 64비트 Windows PowerShell에서 실행합니다. [Wake 등록 시험](../tests/Test-WakeStartup.ps1)은 빌드한 설치 도우미에서 기본 선택, 해제, 재설치와 기존 파일 보호를 확인합니다. 임시 폴더 안에서만 바로가기를 만들고 시험이 끝나면 삭제합니다.
+
+[아이콘 검사](../tests/Test-Icons.ps1)는 실행 파일 5개의 아이콘을 원본 크기별로 비교하고, 화면에 표시하지 않은 설치 도우미·설치 창·Files·Wake의 작은 아이콘과 큰 아이콘을 확인합니다. Wake 상단 로고는 100~500%에 해당하는 여섯 크기로 그려 봅니다.
 
 빌드 명령은 서비스를 설치하지 않습니다. 기본 테스트에는 두 개의 루프백 프로세스를 사용하는 `tests/two_nodes.rs`가 있습니다. 별도 실행이 필요한 `tests/parallel.rs`는 [성능 문서](performance.md)를 참고합니다. `tests/Test-Scm.ps1`은 실제 서비스를 등록하므로 격리된 검증 장치에서만 별도로 실행합니다. 실제 실행 환경과 통과 여부는 [검증 기록](validation.md)에 구분했습니다.
 
@@ -159,9 +162,13 @@ powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Test-
 
 패키징과 설치 프로그램 빌드는 기존 출력 파일을 덮어쓰지 않습니다. GUI에서는 계정과 로컬 주소를 선택하고 공개 파일을 교환합니다. 포트 변환, 공지 주소 또는 접속 방향을 지정하려면 [PowerShell 설치 절차](../README.md)를 사용합니다.
 
+설치 도우미의 **2번**은 등록된 Windows 사용자 권한으로 스킬과 CLI를 설치하고 MCP를 등록합니다. [로그인 자동 실행](wake.md#로그인-자동-실행)을 선택하면 검증된 `AirDesk-Skill.exe`를 `%LOCALAPPDATA%\Programs\AirDesk`에 설치하고 현재 사용자의 시작프로그램 폴더에 `AirDesk Wake.lnk`를 등록합니다. Windows가 다음 로그인 때 `AirDesk-Skill.exe`를 인수 없이 실행합니다. 이 단계에서 Wake를 바로 시작하거나 서비스를 변경하지 않습니다.
+
+[바로가기 등록 코드](../installer/WakeStartup.cs)는 기존 실행 파일의 SHA-256과 바로가기의 대상, 작업 폴더, 실행 인수, 창 상태, 관리자 실행 여부를 확인합니다. 일치하는 파일은 재사용합니다. 충돌이 있으면 기존 파일을 보존하고 자동 실행 등록을 중단합니다. 스킬과 MCP는 이미 등록됐을 수 있으므로 오류에 표시된 경로를 확인한 뒤 다시 시도합니다.
+
 ## 8. 파일·수신·시험 모듈
 
-[파일 전송](files.md)은 같은 TLS 세션 안에서 양쪽이 지원을 확인한 경우에만 활성화됩니다. 메시지와 파일을 분리하고 24 KiB씩 나누어 전송합니다. 서비스의 전송 상태에는 파일 경로와 실행 명령이 없습니다. 파일을 승인하고 저장하는 일은 일반 사용자 CLI가, 저장한 파일을 열지 결정하는 일은 수신 사용자와 파일 전송 창이 담당합니다. [Codex 수신 도우미](wake.md)는 기존 로컬 MCP를 사용하며 따로 실행합니다.
+[파일 전송](files.md)은 같은 TLS 세션 안에서 양쪽이 지원을 확인한 경우에만 활성화됩니다. 메시지와 파일을 분리하고 24 KiB씩 나누어 전송합니다. 서비스의 전송 상태에는 파일 경로와 실행 명령이 없습니다. 파일을 승인하고 저장하는 일은 일반 사용자 CLI가, 저장한 파일을 열지 결정하는 일은 수신 사용자와 파일 전송 창이 담당합니다. [Codex 수신 도우미](wake.md)는 기존 로컬 MCP를 사용하며 로그인한 사용자의 세션에서 실행됩니다.
 
 | 경계 | 구현과 확인 사항 |
 | --- | --- |

@@ -15,7 +15,8 @@ $common = @('README.md','docs/computer-use.md','docs/implementation.md','docs/fi
     'scripts/Setup.ps1','scripts/Initialize-Node.ps1','scripts/Install-Service.ps1','scripts/Uninstall-Service.ps1')
 $source = @('Cargo.toml','Cargo.lock','rust-toolchain.toml','.cargo/config.toml','.gitignore',
     'build.rs','assets/AirDesk.ico','assets/AirDesk.rc','windows/AirDeskForm.cs','tests/Test-Icons.ps1',
-    'installer/Build.ps1','installer/AirDeskSetup.cs','installer/setup.manifest',
+    'installer/Build.ps1','installer/AirDeskSetup.cs','installer/WakeStartup.cs','installer/setup.manifest',
+    'tests/Test-WakeStartup.ps1',
     'scripts/Package.ps1','tests/two_nodes.rs','tests/parallel.rs','tests/Test-Scm.ps1')
 # Keep each module's original path. src may contain several nested mod.rs files.
 $source += @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.rs' |

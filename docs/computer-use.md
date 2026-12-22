@@ -15,7 +15,9 @@ codex mcp add air-desk -- 'C:\Program Files\AirDesk\air-desk.exe' mcp
 codex mcp get air-desk
 ```
 
-신규 설치 프로그램의 2번 단계를 마치면 [사용자별 스킬 폴더](https://developers.openai.com/codex/skills)에 스킬, 표시 정보와 AirDeskAI.exe가 설치됩니다. 수동 설치 또는 업그레이드는 일반 사용자 계정으로 Windows ZIP 최상위의 `AirDesk-Skill.exe`를 사용하세요. 창을 열지 않고 설치하려면 [테스트베드 안내](testbed.md)의 `--install` 절차를 따릅니다.
+신규 설치 프로그램의 2번 단계를 마치면 [사용자별 스킬 폴더](https://developers.openai.com/codex/skills)에 스킬, 표시 정보와 `AirDeskAI.exe`가 설치되고 MCP가 등록됩니다. [로그인 자동 실행](wake.md#로그인-자동-실행)을 선택하면 현재 계정이 다음에 로그인할 때 Wake가 열립니다.
+
+수동 설치 또는 업그레이드는 일반 사용자 계정으로 Windows ZIP 최상위의 `AirDesk-Skill.exe`를 사용하세요. 창을 열지 않고 설치하려면 [테스트베드 안내](testbed.md)의 `--install` 절차를 따릅니다.
 
 새 Codex 대화에서 `$air-desk`를 선택하고 “이 PC와 연결된 상대 PC의 상태만 확인해 줘”라고 요청합니다. `air-desk` 서버의 `pc_status`가 응답하는지, `local_ip`가 현재 PC의 주소인지, `peer_ip`가 상대의 공개 파일에 있는 주소인지, `link.online`이 참인지 확인합니다. NAT를 사용하면 상대의 사설 어댑터 주소와 등록한 공인 주소가 다를 수 있습니다. 스킬이 보이지 않으면 Codex를 다시 시작하세요.
 

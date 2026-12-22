@@ -22,6 +22,10 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("AirDesk Setup")]
+[assembly: AssemblyProduct("AirDesk")]
+[assembly: AssemblyFileVersion("0.3.0.1")]
+
 [DataContract]
 sealed class Node {
     [DataMember(IsRequired = true)] public string local_ip { get; set; }
@@ -268,7 +272,8 @@ static class UserSetup {
         using (var bytes = new MemoryStream()) {
             source.CopyTo(bytes);
             bytes.Position = 0;
-            if (!hashes.Contains(Peer.Digest(bytes) + "  " + name)) throw new IOException("스킬 파일이 손상되었습니다.");
+            if (bytes.Length == 0 || !hashes.Contains(Peer.Digest(bytes) + "  " + name))
+                throw new IOException("설치 파일이 손상되었습니다. " + name);
             return bytes.ToArray();
         }
     }
@@ -282,19 +287,29 @@ static class UserSetup {
             return file.Length == bytes.Length && Peer.Digest(file) == Peer.Digest(bytes);
     }
 
-    static void Skill(string home, string exe) {
+    // These two earlier 0.3.0 services also speak the current file and job protocols.
+    // As with AirDesk Files, accept only their exact digests. Never replace the service here.
+    static bool CompatibleService(string digest, string[] hashes) {
+        return hashes.Contains(digest + "  air-desk.exe") ||
+            digest == "3f64ca0fd7ab864f0fbe8be0524a690586044404ecc9e9d13526315d1a94643b" ||
+            digest == "e29d01063d1e24a4e69ed91dfeb59fa8fad36538178d89ebc6e79cde7b2a0d94";
+    }
+
+    static byte[] Skill(string home, string exe, bool includeWake) {
         var folder = Path.Combine(home, "skills", "air-desk");
         string[] names = { "SKILL.md", "agents/openai.yaml", "scripts/AirDeskAI.exe" };
         byte[][] files;
+        byte[] wake;
         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("AirDesk.Payload"))
         using (var zip = new ZipArchive(resource, ZipArchiveMode.Read)) {
             string[] hashes;
             using (var reader = new StreamReader(zip.GetEntry("SHA256SUMS.txt").Open()))
                 hashes = reader.ReadToEnd().Split(new[] {'\r','\n'}, StringSplitOptions.RemoveEmptyEntries);
             using (var file = File.OpenRead(exe))
-                if (!hashes.Contains(Peer.Digest(file) + "  air-desk.exe"))
+                if (!CompatibleService(Peer.Digest(file), hashes))
                     throw new IOException("설치된 AirDesk 버전에 맞는 설치 파일을 사용하세요.");
             files = names.Select(n => Resource(zip, "skills/air-desk/" + n, hashes)).ToArray();
+            wake = includeWake ? Resource(zip, "AirDesk-Skill.exe", hashes) : null;
         }
         if (Directory.Exists(folder)) {
             for (int i = 0; i < names.Length; i++) {
@@ -302,7 +317,7 @@ static class UserSetup {
                 if (!SameSkillFile(target, files[i]))
                     throw new IOException("기존 스킬을 보존했습니다. 이전 배포본은 AirDesk-Skill.exe로 업데이트한 후 다시 시도하세요.\r\n" + folder);
             }
-            return;
+            return wake;
         }
         Directory.CreateDirectory(home);
         Peer.CheckPath(home);
@@ -341,9 +356,10 @@ static class UserSetup {
             Directory.Delete(stage);
             throw;
         }
+        return wake;
     }
 
-    public static string Install() {
+    public static string Install(bool startAtLogin) {
         if (Elevated()) throw new IOException("설치 프로그램을 관리자 권한 없이 다시 여세요.");
         string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"AirDesk\air-desk.exe");
         string config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"AirDesk\config.json");
@@ -364,13 +380,25 @@ static class UserSetup {
             throw new IOException("다른 CODEX_HOME을 사용 중입니다. 기본 Codex 프로필에서 다시 시도하세요.");
         string cli = FindCodex();
         bool exists = Registered(cli);
-        Skill(home, exe);
+        byte[] wake = Skill(home, exe, startAtLogin);
         if (!exists) {
             Cli(cli, "mcp add air-desk -- \"" + exe + "\" mcp");
             if (!Registered(cli)) throw new IOException("스킬은 설치됐지만 air-desk MCP 등록을 확인하지 못했습니다.");
         }
-        return (exists ? "기존 air-desk MCP 등록은 변경하지 않았습니다. 설정에서 경로를 확인하세요." :
-            "air-desk MCP를 등록했습니다.") + "\r\n스킬이 준비되었습니다. Codex를 다시 시작하고 새 대화에서 $air-desk를 사용하세요.";
+        string status = exists ? "기존 air-desk MCP 등록을 유지했습니다." : "air-desk MCP를 등록했습니다.";
+        if (startAtLogin) {
+            try {
+                WakeStartup.Register(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Startup, Environment.SpecialFolderOption.DoNotVerify), wake);
+            } catch (Exception ex) {
+                throw new IOException(status + "\r\n스킬을 설치했지만 Wake 자동 실행을 설정하지 못했습니다.\r\n" + ex.Message, ex);
+            }
+            status += "\r\n이 계정의 시작프로그램에 AirDesk Wake를 등록했습니다." +
+                "\r\n다음 로그인부터 실행됩니다. Windows 설정에서 꺼 둔 경우 시작 앱에서 다시 켜세요.";
+        } else {
+            status += "\r\nWake 자동 실행 설정은 변경하지 않았습니다.";
+        }
+        return status + "\r\nCodex를 다시 시작하고 새 대화에서 $air-desk를 사용하세요.";
     }
 
     public static bool Elevated() {
@@ -384,7 +412,7 @@ sealed class Launcher : AirDeskForm {
         Font = new Font("Malgun Gothic", 10);
         BackColor = Color.White;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(550, 256);
+        ClientSize = new Size(550, 304);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -392,10 +420,12 @@ sealed class Launcher : AirDeskForm {
         var heading = new Label { Text = "AirDesk   설치 및 Codex 연결", AutoSize = true,
             Font = new Font(Font.FontFamily, 15, FontStyle.Bold), Left = 22, Top = 18 };
         var first = new Button { Text = "1    AirDesk 설치 및 두 PC 연결   (관리자 승인)", Left = 24, Top = 66, Width = 500, Height = 47 };
-        var second = new Button { Text = "2    현재 사용자에게 Codex 스킬 및 MCP 등록", Left = 24, Top = 120, Width = 500, Height = 47 };
-        var help = new Label { Left = 24, Top = 181, Width = 500, Height = 64,
-            Text = "양쪽 PC에서 1번을 먼저 진행하고 설치 창을 닫으세요.\r\n2번은 Codex를 사용할 Windows 계정으로 실행하세요." };
-        Controls.AddRange(new Control[] {heading, first, second, help});
+        var login = new CheckBox { Text = "로그인할 때 AirDesk Wake 자동 실행", Checked = true,
+            AutoSize = true, Left = 28, Top = 130, Name = "startAtLogin" };
+        var second = new Button { Text = "2    현재 계정에 Codex 스킬·MCP 및 선택한 설정 적용", Left = 24, Top = 163, Width = 500, Height = 47 };
+        var help = new Label { Left = 24, Top = 224, Width = 500, Height = 72,
+            Text = "1번을 마친 뒤 지정한 Windows 계정에서 2번을 실행하세요.\r\n선택을 해제하면 기존 자동 실행 설정은 그대로 유지됩니다." };
+        Controls.AddRange(new Control[] {heading, first, login, second, help});
         first.Click += async delegate {
             Enabled = false;
             try {
@@ -405,8 +435,9 @@ sealed class Launcher : AirDeskForm {
             finally { Enabled = true; Activate(); }
         };
         second.Click += async delegate {
+            bool startAtLogin = login.Checked;
             Enabled = false;
-            try { MessageBox.Show(await Task.Run(() => UserSetup.Install()), Text); }
+            try { MessageBox.Show(await Task.Run(() => UserSetup.Install(startAtLogin)), Text); }
             catch (Exception ex) { MessageBox.Show(ex.Message, Text); }
             finally { Enabled = true; Activate(); }
         };
