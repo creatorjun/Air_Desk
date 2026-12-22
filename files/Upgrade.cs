@@ -19,6 +19,8 @@ namespace AirDesk.Files
     internal static class Upgrade
     {
         const string Previous = "E3DA739B6BDD939EB4F589636AB955F39ABAC63002F0766D36B664050FA7F145";
+        // The first 0.3.0 build has the same file protocol and no shell icon.
+        const string Original030 = "3F64CA0FD7AB864F0FBE8BE0524A690586044404ECC9E9D13526315D1A94643B";
         public static readonly string Binary = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"AirDesk\air-desk.exe");
 
@@ -147,7 +149,7 @@ namespace AirDesk.Files
                 if (elevated || args.Length != 0) throw new IOException("일반 사용자 권한으로 AirDesk Files를 여세요.");
                 if (!File.Exists(Binary)) throw new IOException("AirDesk를 설치하고 상대 PC를 먼저 등록하세요.");
                 string current = Digest(Binary);
-                if (current != Payload.Sha256)
+                if (current != Payload.Sha256 && current != Original030)
                 {
                     if (current != Previous) throw new IOException("설치된 AirDesk와 이 배포본이 다릅니다. 해당 버전의 도우미를 사용하세요.");
                     if (MessageBox.Show("파일 전송을 위해 AirDesk 서비스를 0.3.0으로 업데이트할까요?\r\n" +

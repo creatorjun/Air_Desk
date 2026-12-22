@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace AirDesk.Files
 {
-    internal sealed class Window : Form
+    internal sealed class Window : AirDeskForm
     {
         const long MaxBytes = 32L * 1024 * 1024;
         static readonly Color Ink = Color.FromArgb(24, 42, 68);

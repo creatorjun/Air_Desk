@@ -101,6 +101,10 @@ namespace AirDesk.Wake
             string hash = new string('A', 64);
             string other = Release.Replace("0.2.0", "other").Replace(ReleaseHash, hash);
             Check(Diagnostic.Valid(Release, Token, "a"), "release on a");
+            foreach (var digest in new[] { "3F64CA0FD7AB864F0FBE8BE0524A690586044404ECC9E9D13526315D1A94643B",
+                                           "E29D01063D1E24A4E69ED91DFEB59FA8FAD36538178D89EBC6E79CDE7B2A0D94" })
+                Check(Diagnostic.Valid(Release.Replace("0.2.0", "0.3.0").Replace(ReleaseHash, digest),
+                                       Token, "a"), "0.3.0 service " + digest);
             Check(Diagnostic.Valid(Release + " codex=ack", Token, "a"), "model acknowledged");
             Check(Diagnostic.Valid(Release + " codex=unavailable", Token, "a"), "fallback");
             Check(!Diagnostic.Valid(Release + " codex=ack!", Token, "a"), "unknown model state");

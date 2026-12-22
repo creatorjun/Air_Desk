@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,7 +8,7 @@ using System.Windows.Forms;
 
 namespace AirDesk.Wake
 {
-    internal sealed class Window : Form
+    internal sealed class Window : AirDeskForm
     {
         static readonly Color Ink = Color.FromArgb(24, 42, 68);
         static readonly Color Muted = Color.FromArgb(79, 98, 120);
@@ -153,21 +152,15 @@ namespace AirDesk.Wake
             return button;
         }
 
-        static void DrawMark(object sender, PaintEventArgs e)
+        void DrawMark(object sender, PaintEventArgs e)
         {
             var box = ((Control)sender).ClientSize;
-            float unit = Math.Min(box.Width, box.Height) / 58F;
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TranslateTransform(0, (box.Height - 44 * unit) / 2);
-            g.ScaleTransform(unit, unit);
-            using (var pen = new Pen(Blue, 4F) {
-                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
-            }) {
-                g.DrawLines(pen, new[] { new Point(3, 14), new Point(40, 14), new Point(31, 5) });
-                pen.Color = Color.FromArgb(0, 133, 127);
-                g.DrawLines(pen, new[] { new Point(40, 30), new Point(3, 30), new Point(12, 39) });
-            }
+            int size = Math.Max(1, Math.Min(box.Width, box.Height) * 44 / 58);
+            // .NET Framework's DrawIcon misreads PNG frames as DIBs. Let
+            // Windows decode the frame, then draw through a borrowed handle.
+            using (var mark = new Icon(Icon, size, size))
+            using (var decoded = Icon.FromHandle(mark.Handle))
+                e.Graphics.DrawIcon(decoded, new Rectangle(0, (box.Height - size) / 2, size, size));
         }
 
         async void StartMonitor(object sender, EventArgs args)

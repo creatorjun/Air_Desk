@@ -6,9 +6,11 @@ AirDesk는 두 Windows PC의 AI가 작업을 주고받도록 연결합니다. �
 
 **수신 시 Codex 자동 호출**은 [AirDesk Wake](docs/wake.md)를 사용합니다. 기존 서비스를 재설치하거나 키를 다시 교환할 필요가 없습니다. 두 PC에서 보조 앱을 열면 한쪽의 **양방향 진단** 버튼으로 두 PC의 작업 실행과 결과 회신을 확인할 수 있습니다.
 
-**파일 보내기와 받기**는 [AirDesk Files](docs/files.md)를 사용합니다. 두 PC에서 `AirDesk-Files.exe`를 열면 기존 0.2.0 배포본의 서비스 업데이트도 할 수 있습니다. AirDesk 연결을 사용하며 상대가 저장할 파일을 직접 선택합니다. 실행 여부는 파일을 받은 PC에서 결정합니다.
+**일반 파일을 주고받을 때** Air Desk 스킬은 양방향 모두 [SFTP](#4-ssh-터미널과-sftp)를 우선합니다. 사용자가 전송 방식을 지정하면 그 지시를 따릅니다. SFTP 설정이 없거나 접속할 수 없으면 사유를 알리고 허용된 경우 [AirDesk Files](docs/files.md)를 사용합니다. 호스트 키가 다르거나 인증이 거부되거나 전송 결과가 불분명하면 중단하고 확인합니다.
 
-**화면 조작 없는 원격 시험**에는 양쪽의 AirDesk 0.3.0과 Wake 1.1.1을 사용합니다. Windows 배포 ZIP의 최상위에 `AirDesk-Skill.exe`와 `AirDesk-Files.exe`가 있습니다. 소스에서 빌드한 경우 `dist` 폴더에 있습니다. 신규 설치 프로그램의 2번 단계는 해당 계정에 스킬과 CLI를 설치하고 MCP를 등록합니다. 기존 사용자는 작업이 끝난 구버전 Wake를 닫고 양쪽에서 `AirDesk-Skill.exe`를 열어 스킬을 갱신합니다.
+**화면 조작 없는 원격 시험**에는 양쪽의 AirDesk 0.3.0과 Wake 1.1.1을 사용합니다. 신규 설치 프로그램의 2번 단계는 해당 계정에 스킬과 CLI를 설치하고 MCP를 등록합니다.
+
+**기존 0.3.0 사용자**는 서비스를 실행한 채 양쪽에서 진행 중인 작업을 마치고 이전 Wake 또는 `AirDeskAI.exe listen`을 종료하세요. 최신 Windows ZIP 최상위의 `AirDesk-Skill.exe`를 열면 스킬과 CLI가 갱신되고 Wake가 시작됩니다. 파일 전송 창은 같은 ZIP의 `AirDesk-Files.exe`를 사용하세요. 소스 빌드에서는 두 파일이 `dist`에 있습니다.
 
 양쪽에서 수신 도우미를 열어 두거나 각각 `AirDeskAI.exe listen`으로 대기를 시작하세요. 그다음 한쪽에서 다음 명령을 실행합니다. `profiles=`가 비어 있으면 등록된 프로젝트 시험은 없습니다. [검사 종류와 사전 준비](docs/testbed.md)를 확인하세요.
 
@@ -25,7 +27,7 @@ if ($LASTEXITCODE -ne 0) { throw '상대의 수신 도우미를 확인하세요.
 | --- | --- |
 | IP 변경 알림, 연결 상태, CPU 수·메모리 확인, 작업 전달 | 양쪽의 AirDesk 서비스, 서로 교환한 공개 키 파일, 연결 가능한 IPv4 경로 |
 | 브라우저·데스크톱 작업 | 작업 대상 PC에서 로그인한 사용자, 실행 중인 AI, Computer Use, 로컬 승인 |
-| 파일 한 건씩 양방향 전송 | 양쪽 서비스 버전 0.3.0 이상과 AirDesk Files 또는 CLI |
+| AirDesk 내장 파일 전송 | 양쪽 서비스 버전 0.3.0 이상과 AirDesk Files 또는 CLI |
 | 화면 없이 원격 시험과 결과 검증 | 등록된 테스트 프로필 또는 비민감 시험 데이터, 양쪽의 최신 에이전트 스킬과 수신 도우미 |
 | 별도 SSH 터미널 및 SFTP | 대상의 Windows OpenSSH 서버, 별도 SSH 인증키와 확인된 호스트 키 |
 | 공유기 외부에서 보이는 IP 변경 알림 | 관측할 PC에서 선택적으로 Tailscale CLI와 `-ShareWan` 사용 |

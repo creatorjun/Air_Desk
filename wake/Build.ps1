@@ -21,6 +21,8 @@ if ($LASTEXITCODE) { throw 'Wake test compilation failed' }
 & $tests
 if ($LASTEXITCODE) { throw 'Wake tests failed' }
 $manifest = Join-Path $root 'installer\setup.manifest'
+$icon = Join-Path $root 'assets\AirDesk.ico'
+$options += "/win32icon:$icon"
 $cli = if ($TestsOnly) { Join-Path $work 'AirDeskAI-Tests.exe' } else { Join-Path $work 'AirDeskAI.exe' }
 & $compiler @options /target:exe "/out:$cli" "/win32manifest:$manifest" @core (Join-Path $PSScriptRoot 'Headless.cs')
 if ($LASTEXITCODE) { throw 'CLI compilation failed' }
@@ -28,7 +30,9 @@ if ($TestsOnly) { return }
 $output = Join-Path $dist 'AirDesk-Skill.exe'
 $skill = Join-Path $root 'skills\air-desk\SKILL.md'
 $yaml = Join-Path $root 'skills\air-desk\agents\openai.yaml'
-$options += @("/resource:$cli,AirDesk.AirDeskAI.exe","/resource:$skill,AirDesk.SKILL.md","/resource:$yaml,AirDesk.openai.yaml")
+$options += @("/resource:$cli,AirDesk.AirDeskAI.exe","/resource:$skill,AirDesk.SKILL.md","/resource:$yaml,AirDesk.openai.yaml",
+    "/resource:$icon,AirDesk.ico")
+$core += Join-Path $root 'windows\AirDeskForm.cs'
 & $compiler @options /target:winexe "/out:$output" "/win32manifest:$manifest" @core `
     (Join-Path $PSScriptRoot 'Program.cs') (Join-Path $PSScriptRoot 'Window.cs')
 if ($LASTEXITCODE) { throw 'Wake compilation failed' }

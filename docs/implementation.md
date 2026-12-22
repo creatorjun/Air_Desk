@@ -138,7 +138,12 @@ cargo build --locked --release
 .\files\Build.ps1
 .\scripts\Package.ps1
 .\installer\Build.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Test-Icons.ps1
 ```
+
+실행 파일과 창은 [AirDesk.ico](../assets/AirDesk.ico)의 양방향 화살표를 공유합니다. Rust는 `build.rs`와 `assets/AirDesk.rc`를 통해 Windows SDK의 `rc.exe`를 호출합니다. 자동 탐색에 실패하면 환경 변수 `RC`에 컴파일러의 전체 경로를 지정합니다. C# 빌드는 `/win32icon`으로 실행 파일에 아이콘을 넣고, `windows/AirDeskForm.cs`는 같은 ICO의 내장 리소스에서 창 아이콘을 읽습니다.
+
+마지막 명령은 64비트 Windows PowerShell에서 [아이콘 검사](../tests/Test-Icons.ps1)를 실행합니다. 실행 파일 5개의 아이콘을 원본 크기별로 비교하고, 화면에 표시하지 않은 설치 도우미·설치 창·Files·Wake의 작은 아이콘과 큰 아이콘을 확인합니다. Wake 상단 로고는 100~500%에 해당하는 여섯 크기로 그려 봅니다.
 
 빌드 명령은 서비스를 설치하지 않습니다. 기본 테스트에는 두 개의 루프백 프로세스를 사용하는 `tests/two_nodes.rs`가 있습니다. 별도 실행이 필요한 `tests/parallel.rs`는 [성능 문서](performance.md)를 참고합니다. `tests/Test-Scm.ps1`은 실제 서비스를 등록하므로 격리된 검증 장치에서만 별도로 실행합니다. 실제 실행 환경과 통과 여부는 [검증 기록](validation.md)에 구분했습니다.
 
