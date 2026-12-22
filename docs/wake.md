@@ -5,10 +5,21 @@ Wake는 로그인한 Windows 사용자 계정에서 AirDesk의 수신함을 확�
 ## 시작과 종료
 
 1. 두 PC에 AirDesk 0.3.0을 설치하고 페어링합니다. 각 PC의 등록된 Windows 사용자 계정으로 로그인합니다. Codex 자동 호출을 사용하려면 해당 계정에서 Codex CLI에 로그인해야 합니다. 모델 호출에는 인터넷 연결이 필요하며 사용 요금이 발생할 수 있습니다.
-2. 기존 `AirDesk-Wake.exe`에 진행 중인 요청이 없는지 확인하고 닫습니다. Windows ZIP을 푼 폴더의 최상위나 소스 빌드의 `dist` 폴더에서 **`AirDesk-Skill.exe`**를 일반 권한으로 열면 Air Desk 스킬을 설치하고 Wake 1.1.1을 시작합니다.
-3. 창 없이 사용하려면 [설치 절차](testbed.md)에 따라 `--install`로 스킬을 설치하고 `AirDeskAI.exe listen`을 실행합니다. 두 방식은 같은 수신 코드를 사용하며 사용자 세션당 하나만 실행됩니다.
+2. 설치 도우미에서 [로그인 자동 실행](#로그인-자동-실행)을 등록했다면 다음 로그인 때 Wake가 열립니다. 지금 바로 요청을 받으려면 수신 창이나 `AirDeskAI.exe listen`이 실행 중인지 먼저 확인합니다. 둘 다 꺼져 있으면 `%LOCALAPPDATA%\Programs\AirDesk\AirDesk-Skill.exe`를 일반 권한으로 엽니다.
+3. 수동으로 설치할 때는 Windows ZIP 최상위 또는 소스 빌드의 `dist` 폴더에서 `AirDesk-Skill.exe`를 열면 스킬을 설치하고 Wake를 시작합니다. 창 없이 사용하려면 [설치 절차](testbed.md)에 따라 `--install`로 스킬을 설치한 뒤 `AirDeskAI.exe listen`을 실행합니다. 두 방식 모두 로그인 자동 실행 설정을 변경하지 않습니다.
 
-수신 창을 닫거나 `listen`을 종료하면 해당 PC의 자동 처리가 중단됩니다. Windows 서비스가 실행 중이어도 재부팅 후에는 다시 로그인하고 수신 도우미를 시작해야 합니다.
+수신 창과 `listen`은 사용자 세션당 하나만 실행됩니다. 진행 중인 작업을 확인한 뒤 수신 창을 닫거나 `listen`을 종료하면 해당 PC의 자동 처리가 중단됩니다. Windows 서비스는 계속 연결을 관리합니다.
+
+## 로그인 자동 실행
+
+`AirDesk-Setup-0.3.0.exe`의 **2번**은 등록된 사용자가 로그인한 상태에서 일반 권한으로 실행합니다. 스킬과 CLI를 설치하고 MCP를 등록합니다. 새로 설치할 때는 **로그인할 때 AirDesk Wake 자동 실행**이 기본으로 선택됩니다.
+
+- **선택하면** 검증한 `AirDesk-Skill.exe`를 `%LOCALAPPDATA%\Programs\AirDesk`에 설치합니다. 현재 계정의 시작프로그램 폴더에 `AirDesk Wake.lnk`를 만들고 위 실행 파일을 인수 없이 연결합니다. 설치 직후에는 Wake를 실행하지 않습니다. 다음에 이 사용자가 로그인하면 Windows가 실행합니다.
+- **선택을 해제하면** 자동 실행 등록을 건너뜁니다. 기존 바로가기와 설정은 그대로 둡니다. `--install` 단독 실행과 PowerShell 설치 스크립트도 자동 실행을 등록하지 않습니다.
+- **일시 중지하거나 다시 켜려면** Windows **설정 → 앱 → 시작 프로그램**에서 **AirDesk Wake**를 끄거나 켭니다. 이미 열린 창은 별도로 닫습니다. Windows에서 꺼 둔 항목은 설치 후에도 직접 다시 켜야 합니다.
+- **제거하려면** 진행 중인 작업을 마치고 Wake를 닫습니다. `Win+R`에서 `shell:startup`을 열고 `AirDesk Wake.lnk`의 속성에서 위 실행 파일을 가리키는지 확인한 뒤 해당 바로가기만 삭제합니다. 전용 실행 파일도 필요 없으면 `%LOCALAPPDATA%\Programs\AirDesk\AirDesk-Skill.exe`만 삭제합니다. 서비스와 페어링 키, 다른 사용자 설정은 유지합니다.
+
+[원격 PC 재부팅 검증](validation.md)은 미리 구성한 사용자별 바로가기로 로그인 후 Wake가 시작되는지 확인한 기록입니다. 설치 도우미의 등록 절차와 구분해 확인하세요.
 
 ## 새 요청이 도착하면
 

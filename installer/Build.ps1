@@ -17,9 +17,9 @@ $icon = Join-Path $root 'assets\AirDesk.ico'
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001', '/warnaserror+',
     "/win32icon:$icon", "/resource:$icon,AirDesk.ico",
     '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.ServiceProcess.dll',
-    '/reference:System.IO.Compression.dll,System.Runtime.Serialization.dll',
+    '/reference:System.IO.Compression.dll,System.Runtime.Serialization.dll,Microsoft.CSharp.dll',
     "/win32manifest:$manifest", "/resource:$archive,AirDesk.Payload", "/out:$output", $source,
-    (Join-Path $root 'windows\AirDeskForm.cs'))
+    (Join-Path $PSScriptRoot 'WakeStartup.cs'), (Join-Path $root 'windows\AirDeskForm.cs'))
 & $compiler @options
 if ($LASTEXITCODE -ne 0) { throw "Setup compilation failed ($LASTEXITCODE)." }
 Get-FileHash -LiteralPath $output -Algorithm SHA256
