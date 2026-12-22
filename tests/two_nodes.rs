@@ -88,6 +88,68 @@ fn mcp(dir: &Path, name: &str, args: Value) -> Value {
     lines[2]["result"].clone()
 }
 
+fn verify_files(a: &Path, b: &Path) {
+    let source = a.join("왕복 확인.txt");
+    let content: Vec<u8> = (0..=255).cycle().take(1_048_659).collect();
+    std::fs::write(&source, &content).unwrap();
+    let back = b.join("empty.txt");
+    std::fs::write(&back, []).unwrap();
+    // Both offers must be active before either user accepts.
+    let sent = get(a, &["file", "send", source.to_str().unwrap()]);
+    let reverse = get(b, &["file", "send", back.to_str().unwrap()]);
+    for (to, from, offer, expected) in [(b, a, sent, content.as_slice()), (a, b, reverse, &[])] {
+        let id = offer["id"].as_str().unwrap();
+        let hash = offer["sha256"].as_str().unwrap();
+        let listing = wait(to, &["file", "list"], |v| v["incoming"]["id"] == id);
+        assert_eq!(listing["incoming"]["state"], "offered");
+        assert_eq!(listing["incoming"]["sha256"], hash);
+        let folder = to.join(format!("AirDesk-{id}"));
+        assert!(!folder.exists());
+        let args = [
+            "file",
+            "accept",
+            id,
+            "--directory",
+            to.to_str().unwrap(),
+            "--sha256",
+        ];
+        assert!(
+            !binary(to)
+                .args(args)
+                .arg("0".repeat(64))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!folder.exists());
+        let mut args = args.to_vec();
+        args.push(hash);
+        let received = get(to, &args);
+        assert_eq!(received["state"], "saved");
+        let name = received["path"].as_str().unwrap();
+        assert!(Path::new(name).starts_with(&folder));
+        assert_eq!(std::fs::read(name).unwrap(), expected);
+        assert!(
+            std::fs::read_to_string(format!("{name}:Zone.Identifier"))
+                .unwrap()
+                .contains("ZoneId=3")
+        );
+        wait(from, &["file", "list"], |v| {
+            v["outgoing"]["state"] == "saved"
+        });
+        assert!(!binary(to).args(args).output().unwrap().status.success());
+    }
+    let sent = get(a, &["file", "send", source.to_str().unwrap()]);
+    let id = sent["id"].as_str().unwrap();
+    wait(b, &["file", "list"], |v| v["incoming"]["id"] == id);
+    get(b, &["file", "decline", id]);
+    wait(a, &["file", "list"], |v| {
+        v["outgoing"]["state"] == "declined"
+    });
+    assert!(!b.join(format!("AirDesk-{id}")).exists());
+}
+
 #[test]
 fn full_duplex_reconnect_and_mcp() {
     let tmp = tempfile::tempdir().unwrap();
@@ -152,6 +214,8 @@ fn full_duplex_reconnect_and_mcp() {
         s["link"]["online"] == true && s["link"]["revision"] != 0
     });
     let status = get(&a, &["status"]);
+    assert_eq!(status["link"]["files"], true);
+    verify_files(&a, &b);
     assert!(
         status["link"]["peer_resources"]["logical_cpus"]
             .as_u64()

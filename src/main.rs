@@ -1,5 +1,7 @@
 mod application;
 mod config;
+mod file_cli;
+mod files;
 mod framing;
 mod jobs;
 mod local;
@@ -28,6 +30,7 @@ use wire::{Addresses, Resources};
 #[derive(Clone, Serialize, Default)]
 struct Link {
     online: bool,
+    files: bool,
     connected_at: Option<u64>,
     last_seen: Option<u64>,
     peer: Option<Addresses>,
@@ -44,6 +47,7 @@ struct Agent {
     interfaces: watch::Receiver<Vec<String>>,
     wan: watch::Receiver<Vec<String>>,
     book: Jobs,
+    transfers: files::Transfers,
 }
 impl Agent {
     fn addresses(&self) -> Addresses {
@@ -100,6 +104,7 @@ async fn run(
         interfaces,
         wan,
         book,
+        transfers: Default::default(),
     };
     let pipe = local::open(&agent.cfg)?;
     ready()?;
@@ -180,6 +185,11 @@ enum Action {
     Demo,
     /// Run a local MCP server on stdio.
     Mcp,
+    /// Transfer a file directly over the existing mutually authenticated connection.
+    File {
+        #[command(subcommand)]
+        action: file_cli::FileAction,
+    },
     Status,
     /// Print changes to the connection, addresses and queue counters.
     Watch,
@@ -288,6 +298,7 @@ fn main() -> Result<()> {
 
 async fn execute(dir: PathBuf, action: Action) -> Result<()> {
     let request = match action {
+        Action::File { action } => return file_cli::execute(&dir, action).await,
         Action::Mcp => return mcp::serve(dir).await,
         Action::Demo => {
             ensure!(

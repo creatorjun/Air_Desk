@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.2.0')
+param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.3.0')
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $archive = Join-Path $root "dist\AirDesk-$Version-windows-x64.zip"
-$output = Join-Path $root 'dist\AirDesk-Setup.exe'
+$output = Join-Path $root "dist\AirDesk-Setup-$Version.exe"
 $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'The x64 .NET Framework compiler is required.' }
 if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Run scripts\Package.ps1 before building the installer.' }

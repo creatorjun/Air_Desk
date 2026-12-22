@@ -73,11 +73,14 @@ enum Packet {
         version: u8,
         side: Side,
         address: Ipv4Addr,
+        #[serde(default)]
+        files: bool,
     },
     State(Addresses, Resources),
     Job(Job),
     Ack(Uuid, Status),
     Nack(Uuid, Status, DeliveryError),
+    File(crate::files::Frame),
 }
 
 impl From<Receipt> for Packet {
@@ -150,6 +153,7 @@ async fn read_packets(
     mut r: impl AsyncRead + Unpin,
     link: &tokio::sync::Mutex<crate::Link>,
     updates: mpsc::Sender<Update>,
+    transfers: Option<&crate::files::Transfers>,
 ) -> Result<()> {
     loop {
         let packet: Packet = timeout(DEADLINE, read(&mut r, LIMIT))
@@ -160,6 +164,14 @@ async fn read_packets(
             link.last_seen = Some(now());
             match packet {
                 Packet::Hello { .. } => anyhow::bail!("duplicate hello"),
+                Packet::File(frame) => {
+                    drop(link);
+                    transfers
+                        .context("file transfer not negotiated")?
+                        .receive(frame)
+                        .await?;
+                    continue;
+                }
                 Packet::State(info, resources) => {
                     info.validate()?;
                     link.peer_resources = Some(resources);
@@ -207,12 +219,14 @@ enum Wake {
     Jobs,
     Addresses,
     Replies(Vec<Receipt>),
+    File(crate::files::Frame),
 }
 
 async fn write_packets(
     a: &Agent,
     mut w: impl AsyncWrite + Unpin,
     mut replies: mpsc::Receiver<Vec<Receipt>>,
+    mut files: Option<mpsc::Receiver<crate::files::Frame>>,
 ) -> Result<()> {
     let mut timer = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -226,6 +240,9 @@ async fn write_packets(
             timeout(DEADLINE, write(&mut w, &state, LIMIT)).await??;
         }
         match event {
+            Wake::File(frame) => {
+                timeout(DEADLINE, write(&mut w, &Packet::File(frame), LIMIT)).await??;
+            }
             Wake::Replies(receipts) => {
                 let packets = receipts.into_iter().map(Packet::from);
                 timeout(DEADLINE, write_many(&mut w, packets, LIMIT)).await??;
@@ -242,6 +259,12 @@ async fn write_packets(
             Wake::Addresses => {}
         }
         event = tokio::select! {
+            Some(frame) = async {
+                match &mut files {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => Wake::File(frame),
             Some(batch) = replies.recv() => Wake::Replies(batch),
             _ = timer.tick() => Wake::Heartbeat,
             Ok(()) = interfaces.changed() => Wake::Addresses,
@@ -253,25 +276,35 @@ async fn write_packets(
 
 async fn exchange(a: &Agent, mut stream: TlsStream<TcpStream>) -> Result<()> {
     let cfg = &a.cfg;
-    timeout(Duration::from_secs(6), async {
+    let enabled = timeout(Duration::from_secs(6), async {
         let hello = Packet::Hello {
             version: 1,
             side: cfg.side(),
             address: cfg.advertise_ip,
+            files: true,
         };
         write(&mut stream, &hello, LIMIT).await?;
         let peer: Packet = read(&mut stream, LIMIT).await?;
-        ensure!(
-            matches!(peer, Packet::Hello { version: 1, side, address }
-                if side != cfg.side() && address == cfg.peer()),
-            "unexpected protocol version, side or address"
-        );
-        Ok::<_, anyhow::Error>(())
+        match peer {
+            Packet::Hello {
+                version: 1,
+                side,
+                address,
+                files,
+            } if side != cfg.side() && address == cfg.peer() => Ok(files),
+            _ => anyhow::bail!("unexpected protocol version, side or address"),
+        }
     })
     .await??;
+    let files = if enabled {
+        Some(a.transfers.session().await)
+    } else {
+        None
+    };
     {
         let mut link = a.link.lock().await;
         link.online = true;
+        link.files = enabled;
         link.connected_at = Some(now());
         link.last_seen = Some(now());
         link.error = None;
@@ -281,9 +314,9 @@ async fn exchange(a: &Agent, mut stream: TlsStream<TcpStream>) -> Result<()> {
     let (replies, rx) = mpsc::channel(4);
     // Backpressure is local to this connection. No tasks outlive a reconnect.
     tokio::try_join!(
-        read_packets(r, &a.link, tx),
+        read_packets(r, &a.link, tx, enabled.then_some(&a.transfers)),
         apply_updates(&a.book, updates, replies),
-        write_packets(a, w, rx),
+        write_packets(a, w, rx, files),
     )?;
     Ok(())
 }
@@ -296,12 +329,14 @@ pub async fn maintain(a: Agent) -> Result<()> {
             Ok(conn) => exchange(&a, conn).await,
             Err(e) => Err(e),
         };
+        a.transfers.disconnect().await;
         {
             let mut l = a.link.lock().await;
             if l.online {
                 delay = 1
             }
             l.online = false;
+            l.files = false;
             l.error = result
                 .err()
                 .map(|e| e.to_string().chars().take(240).collect());
@@ -354,7 +389,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let id = Uuid::new_v4();
         let link = tokio::sync::Mutex::default();
-        let reader = read_packets(server, &link, tx);
+        let reader = read_packets(server, &link, tx, None);
         let exercise = async {
             let ack = Packet::from(Receipt::Ack(id, Status::Pending));
             let nack = Packet::from(Receipt::Nack(

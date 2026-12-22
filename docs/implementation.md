@@ -1,4 +1,4 @@
-# AirDesk 0.2.0 설계와 구현 검토
+# AirDesk 0.3.0 설계와 구현 검토
 
 AirDesk는 한 쌍의 Windows PC가 TCP 연결 하나로 작업을 주고받도록 합니다. 각 PC는 자기 작업 기록을 관리하고, 유효 기간 안에 상대가 확인하지 않은 변경을 다시 보냅니다. 한쪽이 오프라인이어도 다른 쪽에서 요청을 등록할 수 있습니다. 화면 작업은 대상 PC의 로그인된 사용자 세션에서 승인 후 수행합니다.
 
@@ -134,6 +134,8 @@ cargo fmt --check
 cargo clippy --locked --all-targets --release -- -D warnings
 cargo test --locked --release
 cargo build --locked --release
+.\wake\Build.ps1
+.\files\Build.ps1
 .\scripts\Package.ps1
 .\installer\Build.ps1
 ```
@@ -143,8 +145,12 @@ cargo build --locked --release
 | 파일 | 용도 |
 | --- | --- |
 | `target\release\air-desk.exe` | 서비스, CLI, stdio MCP, 루프백 데모와 내장 스킬을 제공하는 단일 실행 파일 |
-| `dist\AirDesk-0.2.0-windows-x64.zip` | 실행 파일, 설치·제거 스크립트, 문서, 스킬과 파일별 SHA-256 목록 |
-| `dist\AirDesk-0.2.0-source.zip` | Rust 소스, 고정 의존성, 테스트, 설치 프로그램 원본과 빌드 스크립트 |
-| `dist\AirDesk-Setup.exe` | Windows 배포 ZIP을 내장한 x64 설치 프로그램. 필요한 파일의 해시를 확인하고 공통 `Setup.ps1`을 호출합니다. |
+| `dist\AirDesk-0.3.0-windows-x64.zip` | 실행 파일, 설치·제거 스크립트, 문서, 스킬과 파일별 SHA-256 목록 |
+| `dist\AirDesk-0.3.0-source.zip` | Rust 소스, 고정 의존성, 테스트, 설치 프로그램 원본과 빌드 스크립트 |
+| `dist\AirDesk-Setup-0.3.0.exe` | Windows 배포 ZIP을 내장한 x64 설치 프로그램. 필요한 파일의 해시를 확인하고 공통 `Setup.ps1`을 호출합니다. |
 
 패키징과 설치 프로그램 빌드는 기존 출력 파일을 덮어쓰지 않습니다. GUI에서는 계정과 로컬 주소를 선택하고 공개 파일을 교환합니다. 포트 변환, 공지 주소 또는 접속 방향을 지정하려면 [PowerShell 설치 절차](../README.md)를 사용합니다.
+
+## 0.3.0 추가 구성
+
+[파일 전송](files.md)은 같은 TLS 세션 안에서 양쪽이 지원을 확인한 경우에만 활성화됩니다. 메시지와 파일을 분리하고 24 KiB씩 나누어 전송합니다. 서비스의 전송 상태에는 파일 경로와 실행 명령이 없습니다. 파일을 승인하고 저장하는 일은 일반 사용자 CLI가, 저장한 파일을 열지 결정하는 일은 수신 사용자와 파일 전송 창이 담당합니다. [Codex 수신 도우미](wake.md)는 기존 로컬 MCP를 사용하며 따로 실행합니다.
