@@ -16,7 +16,7 @@ use windows_service::service_control_handler::{
 };
 use windows_service::{define_windows_service, service_dispatcher};
 
-const NAME: &str = "PCControl";
+const NAME: &str = "AirDesk";
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 
 define_windows_service!(ffi_service_main, service_main);
@@ -90,11 +90,15 @@ fn serve(dir: &Path, scm: ServiceStatusHandle, mut stop: watch::Receiver<bool>) 
         ServiceExitCode::NO_ERROR,
     ))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .context("initialize service runtime")?;
     let result = runtime.block_on(async {
-        let worker = crate::run(dir.to_owned(), stop.clone(),||{scm.set_service_status(status(ServiceState::Running, ServiceExitCode::NO_ERROR))?;Ok(())});
+        let worker = crate::run(dir.to_owned(), stop.clone(), || {
+            scm.set_service_status(status(ServiceState::Running, ServiceExitCode::NO_ERROR))?;
+            Ok(())
+        });
         tokio::pin!(worker);
         tokio::select! {
             biased;

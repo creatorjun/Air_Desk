@@ -1,0 +1,4 @@
+interface:
+  display_name: "Air Desk"
+  short_description: "두 Windows PC의 키 교환과 양방향 작업 요청, 승인 및 결과 확인"
+  default_prompt: "$air-desk로 연결된 상대 PC 상태와 받은 요청을 확인해 줘."

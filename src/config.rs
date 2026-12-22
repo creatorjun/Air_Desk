@@ -1,5 +1,5 @@
-use crate::tls;
-use anyhow::{Context, Result, ensure};
+use crate::{jobs::Side, tls};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -9,22 +9,39 @@ use std::{
 };
 use uuid::Uuid;
 
-// These identifiers only distinguish the two ends of the wire and job ledger.
-#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
-pub enum Side {
-    #[serde(rename = "a")]
-    A,
-    #[serde(rename = "b")]
-    B,
+/// Connection initiation only. Both ends retain identical application permissions.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Auto,
+    Dial,
+    Listen,
+}
+
+impl Role {
+    // Only two automatic roles need the certificate ordering tie-breaker.
+    fn direction(self, peer: Self) -> Result<Option<bool>> {
+        use Role::*;
+        match (self, peer) {
+            (Auto, Auto) => Ok(None),
+            (Dial, Auto | Listen) | (Auto, Listen) => Ok(Some(true)),
+            (Listen, Auto | Dial) | (Auto, Dial) => Ok(Some(false)),
+            (Dial, Dial) | (Listen, Listen) => bail!("incompatible connection roles"),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub local_ip: Ipv4Addr,
-    pub peer_ip: Option<Ipv4Addr>,
     pub port: u16,
+    pub advertise_ip: Ipv4Addr,
+    pub advertise_port: u16,
+    pub role: Role,
+    pub peer_ip: Option<Ipv4Addr>,
     pub peer_port: Option<u16>,
+    pub peer_role: Option<Role>,
     pub dial: Option<bool>,
     pub operator_sid: String,
     pub share_wan: bool,
@@ -39,15 +56,16 @@ struct Exchange {
     version: u8,
     ip: Ipv4Addr,
     port: u16,
+    role: Role,
     der: String,
 }
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const CERT_LIMIT: usize = 16 * 1024;
 const EXCHANGE_LIMIT: u64 = (2 * CERT_LIMIT + 1024) as u64;
 
-pub fn tail(ip: Ipv4Addr) -> bool {
-    u32::from(ip) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22
+fn unicast(ip: Ipv4Addr) -> bool {
+    !matches!(ip.octets()[0], 0 | 127 | 224..=255) && !ip.is_link_local()
 }
 
 impl Config {
@@ -68,29 +86,40 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        match (self.peer_ip, self.peer_port, self.peer_role, self.dial) {
+            (None, None, None, None) => {}
+            (Some(_), Some(_), Some(peer), Some(dial)) => {
+                ensure!(
+                    self.role
+                        .direction(peer)?
+                        .is_none_or(|expected| expected == dial),
+                    "connection direction disagrees with paired roles"
+                );
+            }
+            _ => bail!("incomplete pairing configuration"),
+        }
         ensure!(
-            self.peer_ip.is_some() == self.dial.is_some()
-                && self.peer_port.is_some() == self.dial.is_some(),
-            "incomplete pairing configuration"
-        );
-        ensure!(
-            self.port >= 1024 && self.peer_port.is_none_or(|p| p >= 1024),
+            self.port >= 1024
+                && self.advertise_port >= 1024
+                && self.peer_port.is_none_or(|p| p >= 1024),
             "use a dedicated non-privileged port (1024..65535)"
         );
         if self.loopback {
             ensure!(
                 self.local_ip == Ipv4Addr::LOCALHOST
+                    && self.advertise_ip == Ipv4Addr::LOCALHOST
                     && self.peer_ip.is_none_or(|ip| ip == Ipv4Addr::LOCALHOST)
                     && !self.share_wan,
                 "test mode is loopback-only"
             );
         } else {
             ensure!(
-                tail(self.local_ip)
-                    && self
-                        .peer_ip
-                        .is_none_or(|ip| tail(ip) && ip != self.local_ip),
-                "two distinct Tailscale IPv4 addresses required"
+                unicast(self.local_ip)
+                    && unicast(self.advertise_ip)
+                    && self.peer_ip.is_none_or(|ip| unicast(ip)
+                        && ip != self.local_ip
+                        && ip != self.advertise_ip),
+                "use unicast IPv4 addresses and a distinct peer address"
             );
         }
         ensure!(
@@ -136,8 +165,9 @@ impl Config {
         let fp = tls::generate(dir)?;
         let exchange = Exchange {
             version: VERSION,
-            ip: self.local_ip,
-            port: self.port,
+            ip: self.advertise_ip,
+            port: self.advertise_port,
+            role: self.role,
             der: hex::encode(fs::read(dir.join("device.der"))?),
         };
         new_file(
@@ -197,9 +227,6 @@ pub fn pair(dir: &Path, key: &Path, fingerprint: Option<&str>) -> Result<()> {
         .add(rustls::pki_types::CertificateDer::from(bytes.as_slice()))?;
     let local = tls::fingerprint(&fs::read(dir.join("device.der"))?);
     ensure!(local != remote, "cannot pair with self");
-    // Both endpoints compare the same two fixed-width SHA-256 hex strings.
-    let dial = local < remote;
-
     let mut file = fs::File::options()
         .read(true)
         .write(true)
@@ -209,19 +236,23 @@ pub fn pair(dir: &Path, key: &Path, fingerprint: Option<&str>) -> Result<()> {
     file.read_to_end(&mut original)?;
     let mut cfg: Config = serde_json::from_slice(&original)?;
     cfg.validate()?;
+    // Auto/auto compares the same two fixed-width SHA-256 strings on both PCs.
+    let dial = cfg.role.direction(entry.role)?.unwrap_or(local < remote);
     let path = dir.join("peer.der");
     if cfg.dial.is_some() {
         ensure!(
             cfg.peer() == entry.ip
                 && cfg.remote_port() == entry.port
+                && cfg.peer_role == Some(entry.role)
                 && cfg.dial == Some(dial)
                 && fs::read(&path)? == bytes,
-            "already paired with a different endpoint or certificate"
+            "already paired with a different endpoint, role or certificate"
         );
         return Ok(());
     }
     cfg.peer_ip = Some(entry.ip);
     cfg.peer_port = Some(entry.port);
+    cfg.peer_role = Some(entry.role);
     cfg.dial = Some(dial);
     cfg.validate()?;
     let updated = serde_json::to_vec_pretty(&cfg)?;
@@ -242,9 +273,13 @@ mod tests {
     fn unpaired(ip: Ipv4Addr, port: u16) -> Config {
         Config {
             local_ip: ip,
+            advertise_ip: ip,
+            advertise_port: port,
+            role: Role::Auto,
             peer_ip: None,
             port,
             peer_port: None,
+            peer_role: None,
             dial: None,
             operator_sid: "S-1-5-21-1-2-3-1001".to_owned(),
             share_wan: false,
@@ -288,6 +323,81 @@ mod tests {
     }
 
     #[test]
+    fn explicit_roles_are_complementary() -> Result<()> {
+        use Role::*;
+        assert_eq!(Auto.direction(Auto)?, None);
+        for (left, right) in [(Dial, Listen), (Dial, Auto), (Auto, Listen)] {
+            assert_eq!(left.direction(right)?, Some(true));
+            assert_eq!(right.direction(left)?, Some(false));
+        }
+        assert!(Dial.direction(Dial).is_err());
+        assert!(Listen.direction(Listen).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn public_export_uses_advertised_endpoint_and_pins_role() -> Result<()> {
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let (a, b) = (a.path(), b.path());
+        let mut listener = unpaired("192.168.2.1".parse()?, 47832);
+        listener.advertise_ip = "203.0.113.1".parse()?;
+        listener.advertise_port = 51234;
+        listener.role = Role::Listen;
+        let mut client = unpaired("10.0.0.2".parse()?, 47833);
+        client.advertise_ip = "198.51.100.2".parse()?;
+        let listener_fp = listener.init(a)?;
+        let client_fp = client.init(b)?;
+        let export = a.join("device.pcpeer");
+        let mut public: serde_json::Value = serde_json::from_slice(&fs::read(&export)?)?;
+        assert_eq!(public["version"], 2);
+        assert_eq!(public["ip"], "203.0.113.1");
+        assert_eq!(public["port"], 51234);
+        assert_eq!(public["role"], "listen");
+        assert_eq!(public.as_object().unwrap().len(), 5);
+
+        let peer = b.join("device.pcpeer");
+        let mut changed: Exchange = serde_json::from_slice(&fs::read(&peer)?)?;
+        let altered = b.join("changed.pcpeer");
+        changed.role = Role::Listen;
+        fs::write(&altered, serde_json::to_vec(&changed)?)?;
+        assert!(pair(a, &altered, Some(&client_fp)).is_err());
+        assert!(!a.join("peer.der").exists());
+        changed.role = Role::Auto;
+        changed.ip = listener.advertise_ip;
+        fs::write(&altered, serde_json::to_vec(&changed)?)?;
+        assert!(pair(a, &altered, Some(&client_fp)).is_err());
+
+        pair(a, &peer, Some(&client_fp))?;
+        pair(b, &export, Some(&listener_fp))?;
+        let mut first = Config::read(a)?;
+        let second = Config::read(b)?;
+        assert_eq!(first.local_ip, listener.local_ip);
+        assert_eq!(first.port, 47832);
+        assert_eq!(first.peer(), client.advertise_ip);
+        assert_eq!(first.side(), Side::B);
+        assert_eq!(second.peer(), listener.advertise_ip);
+        assert_eq!(second.remote_port(), 51234);
+        assert_eq!(second.side(), Side::A);
+        first.dial = Some(true);
+        assert!(first.validate().is_err());
+        first.dial = Some(false);
+        first.peer_role = None;
+        assert!(first.validate().is_err());
+
+        // A silent change from auto to dial would preserve the direction.
+        changed.ip = client.advertise_ip;
+        changed.role = Role::Dial;
+        fs::write(&altered, serde_json::to_vec(&changed)?)?;
+        assert!(pair(a, &altered, Some(&client_fp)).is_err());
+        assert_eq!(Config::read(a)?.peer_role, Some(Role::Auto));
+        public["ip"] = serde_json::json!("192.168.2.1");
+        fs::write(&altered, serde_json::to_vec(&public)?)?;
+        assert!(pair(b, &altered, Some(&listener_fp)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn invalid_exchange_cannot_create_or_replace_a_pair() -> Result<()> {
         let a = tempfile::tempdir()?;
         let b = tempfile::tempdir()?;
@@ -301,10 +411,13 @@ mod tests {
         let changed = b.path().join("changed.pcpeer");
         let public: serde_json::Value = serde_json::from_slice(&fs::read(&original)?)?;
         for (field, value) in [
-            ("version", serde_json::json!(2)),
+            ("version", serde_json::json!(1)),
+            ("version", serde_json::json!(3)),
+            ("role", serde_json::json!("other")),
             ("ip", serde_json::json!(local)),
             ("ip", serde_json::json!("127.0.0.1")),
-            ("ip", serde_json::json!("192.168.2.1")),
+            ("ip", serde_json::json!("169.254.0.1")),
+            ("ip", serde_json::json!("224.0.0.1")),
             ("port", serde_json::json!(80)),
             ("der", serde_json::json!("00")),
             ("dial", serde_json::json!(true)),
@@ -315,6 +428,12 @@ mod tests {
             assert!(pair(a.path(), &changed, None).is_err());
             assert!(!a.path().join("peer.der").exists());
         }
+        let mut legacy = public.clone();
+        legacy["version"] = serde_json::json!(1);
+        legacy.as_object_mut().unwrap().remove("role");
+        fs::write(&changed, serde_json::to_vec(&legacy)?)?;
+        assert!(pair(a.path(), &changed, None).is_err());
+        assert!(!a.path().join("peer.der").exists());
         pair(a.path(), &original, None)?;
         assert!(pair(a.path(), &c.path().join("device.pcpeer"), None).is_err());
         let mut moved = public;
@@ -330,18 +449,48 @@ mod tests {
     }
 
     #[test]
-    fn check_addresses() {
-        for ip in ["100.64.0.1", "100.127.255.254"] {
-            assert!(tail(ip.parse().unwrap()))
+    fn production_addresses_and_ports() -> Result<()> {
+        for ip in [
+            "100.64.0.1",
+            "100.127.255.254",
+            "192.168.0.1",
+            "10.0.0.1",
+            "172.16.2.3",
+            "1.1.1.1",
+            "223.1.2.3",
+        ] {
+            unpaired(ip.parse()?, 1024).validate()?;
         }
         for ip in [
-            "100.63.255.255",
-            "100.128.0.0",
-            "127.0.0.1",
             "0.0.0.0",
-            "192.168.0.1",
+            "0.1.2.3",
+            "127.0.0.1",
+            "127.0.0.2",
+            "169.254.0.1",
+            "224.0.0.1",
+            "240.1.1.1",
+            "255.255.255.255",
         ] {
-            assert!(!tail(ip.parse().unwrap()))
+            let mut cfg = unpaired("10.0.0.1".parse()?, 47832);
+            cfg.advertise_ip = ip.parse()?;
+            assert!(cfg.validate().is_err());
+            cfg.advertise_ip = cfg.local_ip;
+            cfg.local_ip = ip.parse()?;
+            assert!(cfg.validate().is_err());
         }
+        let mut cfg = unpaired("10.1.2.3".parse()?, 1023);
+        assert!(cfg.validate().is_err());
+        cfg.port = 65535;
+        assert!(cfg.validate().is_err());
+        cfg.advertise_port = 1024;
+        cfg.validate()?;
+        cfg.loopback = true;
+        assert!(cfg.validate().is_err());
+        cfg.local_ip = Ipv4Addr::LOCALHOST;
+        assert!(cfg.validate().is_err());
+        cfg.advertise_ip = Ipv4Addr::LOCALHOST;
+        cfg.share_wan = true;
+        assert!(cfg.validate().is_err());
+        Ok(())
     }
 }

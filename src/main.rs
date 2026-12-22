@@ -1,21 +1,27 @@
+mod application;
 mod config;
+mod framing;
 mod jobs;
 mod local;
 mod mcp;
 mod network;
 mod service;
+mod storage;
 mod tls;
 mod wan;
 mod wire;
 
 use anyhow::{Context, Result, bail, ensure};
+use application::Jobs;
 use clap::{Parser, Subcommand};
-use config::{Config, Side};
-use jobs::{Book, Command, Kind};
+use config::{Config, Role};
+use jobs::{Command, Kind, Side, View};
+use storage::JsonStore;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{io::IsTerminal, net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 use wire::{Addresses, Resources};
 
@@ -37,8 +43,7 @@ struct Agent {
     link: Arc<Mutex<Link>>,
     interfaces: watch::Receiver<Vec<String>>,
     wan: watch::Receiver<Vec<String>>,
-    book: Arc<Mutex<Book>>,
-    notify: Arc<Notify>,
+    book: Jobs,
 }
 impl Agent {
     fn addresses(&self) -> Addresses {
@@ -48,23 +53,25 @@ impl Agent {
         }
     }
     async fn command(&self, cmd: Command) -> Result<Value> {
-        if let Command::Status = cmd {
-            let link = self.link.lock().await.clone();
-            let mut book = self.book.lock().await;
-            book.expire()?;
-            return Ok(json!({
-                "node":self.cfg.side(), "local_ip":self.cfg.local_ip,"peer_ip":self.cfg.peer_ip,
-                "addresses":self.addresses(), "resources":Resources::sample(), "link":link, "loopback":self.cfg.loopback,
-                "unsent":book.records.values().filter(|e|e.dirty).count(),
-                "inbox":book.records.values().filter(|e|e.job.origin!=self.cfg.side() && matches!(e.job.status,jobs::Status::Pending|jobs::Status::Accepted)).count()
-            }));
-        }
-        let update = !matches!(cmd, Command::Inbox | Command::Job { .. });
-        let result = self.book.lock().await.local(cmd)?;
-        if update {
-            self.notify.notify_one();
-        }
-        Ok(result)
+        let view = if matches!(cmd, Command::Wait) {
+            self.book.wait(Duration::from_secs(20)).await?
+        } else {
+            self.book.local(cmd).await?
+        };
+        Ok(match view {
+            View::Counts { unsent, inbox } => {
+                let link = self.link.lock().await.clone();
+                json!({
+                    "node":self.cfg.side(), "local_ip":self.cfg.local_ip, "peer_ip":self.cfg.peer_ip,
+                    "advertise_ip":self.cfg.advertise_ip,"advertise_port":self.cfg.advertise_port,
+                    "peer_port":self.cfg.peer_port,"role":self.cfg.role,
+                    "addresses":self.addresses(),"resources":Resources::sample(),"link":link,
+                    "loopback":self.cfg.loopback,"unsent":unsent,"inbox":inbox
+                })
+            }
+            View::Inbox { jobs } => json!({"jobs":jobs.iter().map(|e|&e.job).collect::<Vec<_>>()}),
+            View::Entry(entry) => serde_json::to_value(entry)?,
+        })
     }
 }
 
@@ -83,23 +90,16 @@ async fn run(
         }
     }
     let data = dir.join("run");
-    let lock = std::fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(data.join("agent.lock"))?;
-    lock.try_lock().context("agent already running")?;
     let (tx, interfaces) = watch::channel(Vec::new());
     let (wan_tx, wan) = watch::channel(Vec::new());
-    let book = Book::open(data, cfg.side())?;
+    let (book, mut worker) = Jobs::start(JsonStore::open(data)?, cfg.side())?;
     let agent = Agent {
         dir,
         cfg: Arc::new(cfg),
         link: Default::default(),
         interfaces,
         wan,
-        book: Arc::new(Mutex::new(book)),
-        notify: Default::default(),
+        book,
     };
     let pipe = local::open(&agent.cfg)?;
     ready()?;
@@ -110,17 +110,34 @@ async fn run(
     }
     let res = tokio::select! {
         _=stop.wait_for(|v|*v)=>Ok(()),
+        _=&mut worker=>bail!("ledger worker stopped"),
         r=local::listen(agent.clone(),pipe)=>r,
         r=wire::maintain(agent.clone())=>r,
     };
+    drop(agent);
     tasks.shutdown().await;
+    worker.await.context("ledger shutdown")?;
     res
+}
+
+impl clap::ValueEnum for Kind {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Task, Self::Browser, Self::Desktop, Self::Note]
+    }
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(clap::builder::PossibleValue::new(match self {
+            Self::Task => "task",
+            Self::Browser => "browser",
+            Self::Desktop => "desktop",
+            Self::Note => "note",
+        }))
+    }
 }
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "PC Control · Windows peer service for two paired Tailscale devices"
+    about = "AirDesk · Windows peer service for two paired IPv4 devices"
 )]
 struct Cli {
     #[arg(long, global = true)]
@@ -136,6 +153,13 @@ enum Action {
         local_ip: Ipv4Addr,
         #[arg(long)]
         operator_sid: String,
+        /// Address the peer will see, e.g. the public IPv4 of a NAT gateway.
+        #[arg(long)]
+        advertise_ip: Option<Ipv4Addr>,
+        #[arg(long)]
+        advertise_port: Option<u16>,
+        #[arg(long, value_enum, default_value_t=Role::Auto)]
+        role: Role,
         #[arg(long, default_value_t = 47832)]
         port: u16,
         #[arg(long)]
@@ -207,18 +231,25 @@ fn main() -> Result<()> {
     let dir = match cli.dir {
         Some(p) => p,
         None => PathBuf::from(std::env::var_os("ProgramData").context("missing ProgramData")?)
-            .join("PCControl"),
+            .join("AirDesk"),
     };
     match cli.action {
         Action::Init {
             local_ip,
             operator_sid,
+            advertise_ip,
+            advertise_port,
+            role,
             port,
             share_wan,
             loopback,
         } => {
             let cfg = Config {
                 dial: None,
+                role,
+                peer_role: None,
+                advertise_ip: advertise_ip.unwrap_or(local_ip),
+                advertise_port: advertise_port.unwrap_or(port),
                 peer_port: None,
                 local_ip,
                 peer_ip: None,
@@ -234,7 +265,7 @@ fn main() -> Result<()> {
         Action::Pair { key, fingerprint } => config::pair(&dir, &key, fingerprint.as_deref()),
         Action::Service => service::dispatch(dir),
         Action::Skill => {
-            print!("{}", include_str!("../skills/pc-control/SKILL.md"));
+            print!("{}", include_str!("../skills/air-desk/SKILL.md"));
             Ok(())
         }
         Action::Ssh {

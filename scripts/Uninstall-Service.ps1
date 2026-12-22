@@ -5,14 +5,14 @@ param()
 
 . "$PSScriptRoot\Initialize-Node.ps1" -LoadHelpers
 
-$entry = Get-PcService
-$rule = Get-PcFirewallRule
+$entry = Get-AirDeskService
+$rule = Get-AirDeskFirewallRule
 if ($rule) { $rule | Remove-NetFirewallRule }
 if ($entry) {
-    $service = Get-Service -Name PCControl
+    $service = Get-Service -Name AirDesk
     try {
         if ($service.Status -ne 'Stopped') {
-            Stop-Service -Name PCControl
+            Stop-Service -Name AirDesk
             $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
         }
     } finally { $service.Dispose() }
@@ -20,7 +20,7 @@ if ($entry) {
     if ($deleted.ReturnValue -ne 0 -and $deleted.ReturnValue -ne 16) {
         throw "SCM Delete failed with code $($deleted.ReturnValue)."
     }
-    if (Get-PcService) { Write-Warning 'Service deletion is pending. Close open service handles before reinstalling.' }
+    if (Get-AirDeskService) { Write-Warning 'Service deletion is pending. Close open service handles before reinstalling.' }
 }
-Write-Host "PCControl service and dedicated $pcRuleName firewall rule removed or absent."
-Write-Host "The program, pairing files, keys, configuration and runtime files were retained in $pcBin and $pcData."
+Write-Host "AirDesk service and dedicated $airDeskRuleName firewall rule removed or absent."
+Write-Host "The program, pairing files, keys, configuration and runtime files were retained in $airDeskBin and $airDeskData."

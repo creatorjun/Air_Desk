@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 fn binary(dir: &Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_pc-control"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_air-desk"));
     c.arg("--dir").arg(dir);
     c
 }

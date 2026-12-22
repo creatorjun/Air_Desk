@@ -1,31 +1,35 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string]$Version='0.1.0')
+param([string]$Version='0.2.0')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Use a numeric semantic version.' }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
-$exe = Join-Path $root 'target\release\pc-control.exe'
+$exe = Join-Path $root 'target\release\air-desk.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build the release binary first.' }
-$label = 'PCControl-' + $Version
+$label = 'AirDesk-' + $Version
 $dist = Join-Path $root 'dist'
 $null = New-Item -ItemType Directory -Path $dist -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$common = @('README.md','docs/computer-use.md','docs/implementation.md','skills/pc-control/SKILL.md',
+$common = @('README.md','docs/computer-use.md','docs/implementation.md',
+    'docs/performance.md','docs/validation.md','skills/air-desk/SKILL.md','skills/air-desk/agents/openai.yaml',
     'scripts/Setup.ps1','scripts/Initialize-Node.ps1','scripts/Install-Service.ps1','scripts/Uninstall-Service.ps1')
 $source = @('Cargo.toml','Cargo.lock','rust-toolchain.toml','.cargo/config.toml','.gitignore',
-    'scripts/Package.ps1','tests/two_nodes.rs','tests/Test-Scm.ps1')
-$source += @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.rs' | Sort-Object Name | ForEach-Object { 'src/' + $_.Name })
+    'installer/Build.ps1','installer/AirDeskSetup.cs','installer/setup.manifest',
+    'scripts/Package.ps1','tests/two_nodes.rs','tests/parallel.rs','tests/Test-Scm.ps1')
+# Keep each module's original path. src may contain several nested mod.rs files.
+$source += @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.rs' |
+    Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') })
 foreach ($flavor in @('windows-x64','source')) {
     $name = "$label-$flavor"
     $output = Join-Path $dist "$name.zip"
     if (Test-Path -LiteralPath $output) { throw "Package already exists: $output" }
     $stage = Join-Path $root ('target\package-' + [guid]::NewGuid().ToString('N'))
     $items = @($common)
-    if ($flavor -eq 'source') { $items += $source } else { $items += 'pc-control.exe' }
+    if ($flavor -eq 'source') { $items += $source } else { $items += 'air-desk.exe' }
     $hashes = foreach ($rel in $items) {
         $path = Join-Path $stage $rel
         $null = New-Item -Path (Split-Path -Parent $path) -ItemType Directory -Force
-        $inputPath = if ($rel -eq 'pc-control.exe') { $exe } else { Join-Path $root $rel }
+        $inputPath = if ($rel -eq 'air-desk.exe') { $exe } else { Join-Path $root $rel }
         [IO.File]::Copy($inputPath, $path, $false)
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $rel
     }
